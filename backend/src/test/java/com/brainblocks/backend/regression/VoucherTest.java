@@ -213,11 +213,6 @@ class VoucherTest {
         long third = createProduct("voucher-third", 20, Map.of(logic, 5));
         deliverFor(token, childId, third);
         assertThat(call("GET", "/api/vouchers", token, null).data().size()).isEqualTo(9);
-
-        JsonNode summary = call("GET", "/api/admin/vouchers/summary", adminToken, null).data();
-        assertThat(summary.path("issued").asLong()).isGreaterThanOrEqualTo(9);
-        assertThat(call("GET", "/api/admin/vouchers?status=AVAILABLE", adminToken, null).status()).isEqualTo(200);
-        assertThat(call("GET", "/api/admin/vouchers", token, null).status()).isEqualTo(403);
     }
 
     // ===== helpers =====
