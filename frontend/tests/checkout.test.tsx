@@ -41,15 +41,54 @@ const me = {
 const quote = {
   provinceCode: 79,
   provinceName: 'TP Hồ Chí Minh',
-  zone: 'SAME_REGION',
-  zoneLabel: 'Nội miền',
+  zone: 'MIEN_NAM',
+  zoneLabel: 'Miền Nam',
+  lane: 'INTRA_REGION',
+  laneLabel: 'Nội miền',
   actualWeightGrams: 800,
   volumetricWeightGrams: 600,
   chargeableWeightGrams: 800,
   parcelCount: 1,
   baseFee: 30000,
   bulkySurcharge: 0,
+  islandSurcharge: 0,
+  islandSurchargeApplies: false,
   totalFee: 30000,
+  warnings: [],
+}
+const newAddressSingle = {
+  split: false,
+  candidates: [
+    {
+      provinceCode: 79,
+      provinceName: 'TP Hồ Chí Minh',
+      wardCode: 26734,
+      wardName: 'Phường Sài Gòn',
+      scope: 'FULL',
+      isDefault: true,
+    },
+  ],
+}
+const newAddressSplit = {
+  split: true,
+  candidates: [
+    {
+      provinceCode: 79,
+      provinceName: 'TP Hồ Chí Minh',
+      wardCode: 26734,
+      wardName: 'Phường Sài Gòn',
+      scope: 'PARTIAL',
+      isDefault: true,
+    },
+    {
+      provinceCode: 79,
+      provinceName: 'TP Hồ Chí Minh',
+      wardCode: 26737,
+      wardName: 'Phường Tân Định',
+      scope: 'PARTIAL',
+      isDefault: false,
+    },
+  ],
 }
 const order = (over: object = {}) => ({ id: 55, orderCode: 'BB55', paymentMethod: 'COD', status: 'PENDING', ...over })
 
@@ -60,8 +99,9 @@ function routes(extra: Record<string, unknown> = {}) {
     'GET /children': { data: [] },
     'GET /vouchers': { data: [] },
     'GET /locations/provinces': { data: [{ code: 79, name: 'TP Hồ Chí Minh' }] },
-    'GET /locations/provinces/79/districts': { data: [{ code: 760, name: 'Quận 1' }] },
+    'GET /locations/provinces/79/districts': { data: [{ code: 760, name: 'Quận 1', hasWards: true }] },
     'GET /locations/districts/760/wards': { data: [{ code: 26734, name: 'Phường Bến Nghé' }] },
+    'GET /locations/new-address': { data: newAddressSingle },
     'POST /shipping/quote': { data: quote },
     ...extra,
   } as Parameters<typeof mockApi>[0]
@@ -203,5 +243,79 @@ describe('Thanh toán (checkout)', () => {
     expect(await screen.findByText('Trang chi tiết đơn')).toBeInTheDocument()
     expect(screen.getByText('Link thanh toán không hợp lệ.')).toBeInTheDocument()
     expect(assign).not.toHaveBeenCalled()
+  })
+
+  it('hiển thị dòng gợi ý địa chỉ mới 07/2025 và gửi đủ provinceCode, districtCode, wardCode khi báo giá', async () => {
+    const calls = mockApi(
+      routes({
+        'POST /shipping/quote': {
+          data: { ...quote, islandSurcharge: 30000, islandSurchargeApplies: true, totalFee: 60000 },
+        },
+      }),
+    )
+    loginAs()
+    renderCheckout()
+    expect(
+      await screen.findByText('Theo địa giới mới (từ 01/07/2025): Phường Sài Gòn, TP Hồ Chí Minh'),
+    ).toBeInTheDocument()
+    expect(await screen.findByText('Phí vận chuyển · Nội miền')).toBeInTheDocument()
+    expect(screen.getByText('Phụ phí hải đảo')).toBeInTheDocument()
+    const quoteCall = calls.find((c) => c.method === 'POST' && c.url === '/shipping/quote')
+    expect(quoteCall?.body).toEqual({ provinceCode: 79, districtCode: 760, wardCode: 26734 })
+  })
+
+  it('xã cũ bị chia (split=true): hiện radio chọn sẵn ứng viên mặc định và gửi newWardCode khi đặt đơn', async () => {
+    const calls = mockApi(
+      routes({
+        'GET /locations/new-address': { data: newAddressSplit },
+        'POST /orders': { data: order() },
+      }),
+    )
+    loginAs()
+    renderCheckout()
+    expect(
+      await screen.findByText('Địa chỉ cũ của bạn nay thuộc một trong các xã/phường sau — chọn nơi bạn ở'),
+    ).toBeInTheDocument()
+    const defaultRadio = screen.getByRole('radio', { name: 'Phường Sài Gòn, TP Hồ Chí Minh' })
+    const secondRadio = screen.getByRole('radio', { name: 'Phường Tân Định, TP Hồ Chí Minh' })
+    expect(defaultRadio).toBeChecked()
+    expect(secondRadio).not.toBeChecked()
+
+    const user = userEvent.setup()
+    await user.click(secondRadio)
+    expect(secondRadio).toBeChecked()
+    await screen.findAllByText('30.000₫')
+    await user.click(screen.getByRole('button', { name: 'Đặt hàng' }))
+    expect(await screen.findByText('Trang chi tiết đơn')).toBeInTheDocument()
+    expect(orderCall(calls)?.body).toMatchObject({
+      provinceCode: 79,
+      districtCode: 760,
+      wardCode: 26734,
+      newWardCode: 26737,
+    })
+  })
+
+  it('xã cũ bị chia (split=true): chọn "Tôi không chắc" thì request tạo đơn không có newWardCode', async () => {
+    const calls = mockApi(
+      routes({
+        'GET /locations/new-address': { data: newAddressSplit },
+        'POST /orders': { data: order() },
+      }),
+    )
+    loginAs()
+    renderCheckout()
+    const defaultRadio = await screen.findByRole('radio', { name: 'Phường Sài Gòn, TP Hồ Chí Minh' })
+    expect(defaultRadio).toBeChecked()
+
+    const user = userEvent.setup()
+    const unsureRadio = screen.getByRole('radio', { name: 'Tôi không chắc' })
+    await user.click(unsureRadio)
+    expect(unsureRadio).toBeChecked()
+    await screen.findAllByText('30.000₫')
+    await user.click(screen.getByRole('button', { name: 'Đặt hàng' }))
+    expect(await screen.findByText('Trang chi tiết đơn')).toBeInTheDocument()
+    const body = orderCall(calls)?.body as Record<string, unknown> | undefined
+    expect(body).toBeDefined()
+    expect(body).not.toHaveProperty('newWardCode')
   })
 })

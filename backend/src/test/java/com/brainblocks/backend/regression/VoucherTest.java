@@ -124,6 +124,26 @@ class VoucherTest {
         assertThat(released.get("Miễn phí vận chuyển").path("status").asString()).isEqualTo("AVAILABLE");
     }
 
+    @Test
+    void shippingConflictIncludesBothVoucherDiscounts() throws Exception {
+        String token = newCustomer();
+        Map<String, JsonNode> vouchers = byLabel(call("GET", "/api/vouchers", token, null).data());
+        long productId = createProduct("voucher-conflict", 20, null);
+        call("POST", "/api/cart/items", token, Map.of("productId", productId, "quantity", 3));
+        Map<String, Object> body = withVouchers(vouchers.get("Miễn phí vận chuyển").path("id").asLong(),
+                vouchers.get("Giảm 10%").path("id").asLong());
+        body.put("expectedShippingFee", 0);
+        Res conflict = call("POST", "/api/orders", token, body);
+        assertThat(conflict.status()).isEqualTo(409);
+        assertThat(conflict.data().path("subtotal").asInt()).isEqualTo(300000);
+        assertThat(conflict.data().path("shippingFee").asInt()).isPositive();
+        assertThat(conflict.data().path("totalAmount").asInt()).isEqualTo(270000);
+        body.remove("expectedShippingFee");
+        Res order = call("POST", "/api/orders", token, body);
+        assertThat(order.status()).isEqualTo(201);
+        assertThat(order.data().path("totalAmount").asInt()).isEqualTo(conflict.data().path("totalAmount").asInt());
+    }
+
     // freeship cần tiền hàng từ 200k; giảm 50k không cần mức tối thiểu và không giảm quá tiền hàng
     @Test
     void minimumSubtotalIsEnforced() throws Exception {

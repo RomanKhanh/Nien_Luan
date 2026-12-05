@@ -14,6 +14,7 @@ import type {
   DistrictOption,
   LoginResponse,
   LocationOption,
+  NewAddressLookup,
   NotificationType,
   Order,
   OrderStatus,
@@ -81,17 +82,22 @@ export const meApi = {
     request<void>(http.put('/me/password', body)),
 }
 
-// địa chính 63 tỉnh/thành trước sáp nhập; dữ liệu cố định nên cache lâu ở react-query
+// địa chính 63 tỉnh/thành trước sáp nhập & đối chiếu địa giới mới 07/2025; dữ liệu cố định nên cache lâu ở react-query
 export const locationApi = {
   provinces: () => request<ProvinceOption[]>(http.get('/locations/provinces')),
   districts: (provinceCode: number) =>
     request<DistrictOption[]>(http.get(`/locations/provinces/${provinceCode}/districts`)),
   wards: (districtCode: number) => request<LocationOption[]>(http.get(`/locations/districts/${districtCode}/wards`)),
+  newAddress: (districtCode: number, wardCode?: number) =>
+    request<NewAddressLookup>(
+      http.get('/locations/new-address', { params: { districtCode, wardCode: wardCode || undefined } }),
+    ),
 }
 
 export const shippingApi = {
-  // phí vận chuyển giỏ hàng hiện tại tới tỉnh đã chọn
-  quote: (provinceCode: number) => request<ShippingQuote>(http.post('/shipping/quote', { provinceCode })),
+  // phí vận chuyển giỏ hàng hiện tại tới địa chỉ đã chọn
+  quote: (body: { provinceCode: number; districtCode?: number; wardCode?: number }) =>
+    request<ShippingQuote>(http.post('/shipping/quote', body)),
 }
 
 export const catalogApi = {
@@ -297,8 +303,8 @@ export const adminApi = {
   orders: (params: { status?: OrderStatus; page?: number; size?: number }) =>
     request<Page<OrderSummary>>(http.get('/admin/orders', { params })),
   order: (id: number) => request<Order>(http.get(`/admin/orders/${id}`)),
-  updateOrderStatus: (id: number, status: OrderStatus) =>
-    request<Order>(http.patch(`/admin/orders/${id}/status`, { status })),
+  updateOrderStatus: (id: number, status: OrderStatus, note?: string) =>
+    request<Order>(http.patch(`/admin/orders/${id}/status`, { status, note })),
 
   users: (params: { keyword?: string; page?: number; size?: number }) =>
     request<Page<UserProfile>>(http.get('/admin/users', { params })),

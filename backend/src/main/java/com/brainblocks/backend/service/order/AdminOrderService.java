@@ -38,15 +38,18 @@ public class AdminOrderService {
     private static final int MAX_PAGE_SIZE = 100;
 
     // Luồng trạng thái theo đề: Chờ xác nhận -> Đã xác nhận -> Đang giao -> Đã giao; admin hủy được khi chưa giao đi
-    // (khách tự hủy chỉ khi còn chờ xác nhận, xem OrderService.cancelOrder). DELIVERED và CANCELLED là trạng thái cuối.
+    // (khách tự hủy chỉ khi còn chờ xác nhận, xem OrderService.cancelOrder). Giao thất bại (bắt buộc lý do) thì giao
+    // lại hoặc hủy = hoàn hàng về shop (hoàn kho, trả voucher). DELIVERED và CANCELLED là trạng thái cuối.
     private static final Map<OrderStatus, Set<OrderStatus>> ALLOWED_TRANSITIONS = Map.of(
             OrderStatus.PENDING, EnumSet.of(OrderStatus.CONFIRMED, OrderStatus.CANCELLED),
             OrderStatus.CONFIRMED, EnumSet.of(OrderStatus.SHIPPING, OrderStatus.CANCELLED),
-            OrderStatus.SHIPPING, EnumSet.of(OrderStatus.DELIVERED),
+            OrderStatus.SHIPPING, EnumSet.of(OrderStatus.DELIVERED, OrderStatus.DELIVERY_FAILED),
+            OrderStatus.DELIVERY_FAILED, EnumSet.of(OrderStatus.SHIPPING, OrderStatus.CANCELLED),
             OrderStatus.DELIVERED, EnumSet.noneOf(OrderStatus.class),
             OrderStatus.CANCELLED, EnumSet.noneOf(OrderStatus.class)
     );
 
+    private final OrderStatusRecorder statusRecorder;
     private final OrderRepository orderRepository;
     private final ChildProductRepository childProductRepository;
     private final SkillProfileService skillProfileService;
@@ -83,12 +86,16 @@ public class AdminOrderService {
             throw new IllegalArgumentException("Cannot change order status from " + currentStatus + " to " + newStatus);
         }
 
+        String note = request.note() == null || request.note().isBlank() ? null : request.note().strip();
+        if (newStatus == OrderStatus.DELIVERY_FAILED && note == null) {
+            throw new IllegalArgumentException("Vui lòng nhập lý do giao hàng thất bại");
+        }
         if (newStatus == OrderStatus.CANCELLED) {
             orderService.restoreStock(order);
             voucherService.releaseFor(order);
         }
-        order.setStatus(newStatus);
-        notifyCustomer(order, newStatus);
+        statusRecorder.change(order, newStatus, "ADMIN", note);
+        notifyCustomer(order, newStatus, note);
 
         if (newStatus == OrderStatus.DELIVERED) {
             createChildProductsForDeliveredOrder(order);
@@ -111,10 +118,10 @@ public class AdminOrderService {
         if (!ALLOWED_TRANSITIONS.get(order.getStatus()).contains(OrderStatus.CANCELLED)) {
             throw new IllegalArgumentException("Order can no longer be cancelled; reject the cancel request instead");
         }
-        updateStatus(orderId, new UpdateOrderStatusRequest(OrderStatus.CANCELLED));
+        updateStatus(orderId, new UpdateOrderStatusRequest(OrderStatus.CANCELLED, "Duyệt yêu cầu hủy của khách"));
     }
 
-    private void notifyCustomer(Order order, OrderStatus status) {
+    private void notifyCustomer(Order order, OrderStatus status, String note) {
         String code = order.getOrderCode();
         String[] content = switch (status) {
             case CONFIRMED -> new String[]{"Đơn hàng đã được xác nhận",
@@ -122,6 +129,9 @@ public class AdminOrderService {
             case SHIPPING -> new String[]{"Đơn hàng đang được giao",
                     "Đơn " + code + " đã được giao cho đơn vị vận chuyển. Nhớ quay video khi mở hàng: video mở hàng"
                             + " là bắt buộc nếu bạn cần đổi hoặc trả hàng."};
+            case DELIVERY_FAILED -> new String[]{"Giao hàng chưa thành công",
+                    "Đơn " + code + " chưa giao được: " + note.replaceAll("\\.+$", "")
+                            + ". Cửa hàng sẽ liên hệ lại để sắp xếp giao lần nữa."};
             case DELIVERED -> new String[]{"Đơn hàng đã giao thành công",
                     "Đơn " + code + " đã giao xong. Bạn có thể đánh giá sản phẩm trong trang đơn hàng."};
             case CANCELLED -> new String[]{"Đơn hàng đã bị hủy",

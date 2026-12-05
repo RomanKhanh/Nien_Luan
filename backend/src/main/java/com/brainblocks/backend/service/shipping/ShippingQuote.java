@@ -1,6 +1,7 @@
 package com.brainblocks.backend.service.shipping;
 
 import com.brainblocks.backend.enums.Region;
+import com.brainblocks.backend.enums.ShippingLane;
 import java.math.BigDecimal;
 import java.util.List;
 
@@ -14,11 +15,13 @@ import java.util.List;
  * @param parcels                 các kiện sau khi xếp bằng First Fit Decreasing
  * @param baseFee                 tổng phí cơ bản của các kiện
  * @param bulkySurcharge          phụ phí hàng cồng kềnh, tối đa một lần cho cả đơn
- * @param totalFee                baseFee + bulkySurcharge
+ * @param totalFee                baseFee + bulkySurcharge + islandSurcharge
  * @param warnings                cảnh báo cho người dùng (món quá khổ...)
  */
 public record ShippingQuote(
         Region zone,
+        ShippingLane lane,
+        BigDecimal islandSurcharge,
         long actualWeightGrams,
         long volumetricWeightGrams,
         long chargeableWeightGrams,

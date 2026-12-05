@@ -33,7 +33,7 @@ class LegacyOrderMigrationTest {
                         shipping_fee NUMERIC(12, 2),
                         order_code VARCHAR(30),
                         status VARCHAR(20),
-                        cancelled_by_customer BOOLEAN
+                        cancelled_by_customer BOOLEAN, created_at TIMESTAMP, delivered_at TIMESTAMP, cod_collected_at TIMESTAMP, payment_method VARCHAR(20)
                     )""");
             jdbc.execute("CREATE TABLE notifications (id BIGINT PRIMARY KEY, type VARCHAR(40), title VARCHAR(200))");
             jdbc.update("INSERT INTO orders (id, shipping_address, total_amount) VALUES (1, '12 Nguyễn Trãi', 459000)");
@@ -45,6 +45,19 @@ class LegacyOrderMigrationTest {
             Map<String, Object> legacy = jdbc.queryForMap("SELECT subtotal, shipping_fee FROM orders WHERE id = 1");
             assertThat(amount(legacy, "subtotal")).isEqualByComparingTo("459000");
             assertThat(amount(legacy, "shipping_fee")).isEqualByComparingTo("0");
+
+            var created = java.time.LocalDateTime.of(2025, 1, 1, 12, 0);
+            var delivered = created.plusDays(2);
+            jdbc.update("INSERT INTO orders (id, total_amount, status, payment_method, created_at) VALUES (5, 100, 'DELIVERED', 'COD', ?)", created);
+            jdbc.update("INSERT INTO orders (id, total_amount, status, payment_method, created_at, delivered_at) VALUES (6, 100, 'DELIVERED', 'MOMO', ?, ?)", created, delivered);
+            jdbc.update("INSERT INTO orders (id, total_amount, status, payment_method, created_at) VALUES (7, 100, 'SHIPPING', 'COD', ?)", created);
+            migration.run();
+            migration.run();
+            assertThat(jdbc.queryForObject("SELECT delivered_at FROM orders WHERE id = 5", java.time.LocalDateTime.class)).isEqualTo(created);
+            assertThat(jdbc.queryForObject("SELECT cod_collected_at FROM orders WHERE id = 5", java.time.LocalDateTime.class)).isEqualTo(created);
+            assertThat(jdbc.queryForObject("SELECT delivered_at FROM orders WHERE id = 6", java.time.LocalDateTime.class)).isEqualTo(delivered);
+            assertThat(jdbc.queryForObject("SELECT cod_collected_at FROM orders WHERE id = 6", java.time.LocalDateTime.class)).isNull();
+            assertThat(jdbc.queryForObject("SELECT delivered_at FROM orders WHERE id = 7", java.time.LocalDateTime.class)).isNull();
 
             // đơn mới (có phí ship, không có địa chỉ tự do) không bị đụng tới khi chạy lại
             jdbc.update("INSERT INTO orders (id, shipping_address, total_amount, subtotal, shipping_fee) "

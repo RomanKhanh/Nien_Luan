@@ -135,14 +135,14 @@ class LocationAndShippingTest {
         // đồ chơi 650 g, hộp 30 x 22 x 8 cm: quy đổi 880 g -> 2 bậc 0,5 kg
         long productId = createProduct(650, 30, 22, 8);
         call("POST", "/api/cart/items", token, Map.of("productId", productId, "quantity", 1));
-        assertQuote(token, 92, "MIEN_NAM", "Miền Nam", 22000 + 4000);
+        assertQuote(token, 92, "MIEN_NAM", "Miền Nam", 18000 + 3000);
         assertQuote(token, 79, "MIEN_NAM", "Miền Nam", 22000 + 4000);
         assertQuote(token, 48, "MIEN_TRUNG", "Miền Trung", 30000 + 5500);
         assertQuote(token, 1, "MIEN_BAC", "Miền Bắc", 36000 + 6500);
 
         // thêm 1 cái: 1.760 g quy đổi -> 4 bậc
         call("POST", "/api/cart/items", token, Map.of("productId", productId, "quantity", 1));
-        JsonNode q = assertQuote(token, 92, "MIEN_NAM", "Miền Nam", 22000 + 3 * 4000);
+        JsonNode q = assertQuote(token, 92, "MIEN_NAM", "Miền Nam", 18000 + 3 * 3000);
         assertThat(q.path("provinceName").asString()).isEqualTo("Thành phố Cần Thơ");
         assertThat(q.path("actualWeightGrams").asInt()).isEqualTo(1300);
         assertThat(q.path("chargeableWeightGrams").asInt()).isEqualTo(1760);
@@ -186,6 +186,9 @@ class LocationAndShippingTest {
         Order saved = orderRepository.findById(order.data().path("id").asLong()).orElseThrow();
         assertThat(saved.getShippingAddress()).isNull();
         assertThat(saved.getDistrictCode()).isEqualTo(916);
+        assertThat(saved.getNewWardCode()).isNotNull();
+        assertThat(order.data().path("newAddressPending").asBoolean()).isFalse();
+        assertThat(order.data().path("newAddress").path("provinceCode").asInt()).isEqualTo(92);
     }
 
     // mã sai hoặc không đúng quan hệ cha-con bị từ chối; giỏ hàng còn nguyên
@@ -236,6 +239,14 @@ class LocationAndShippingTest {
         transactionTemplate.executeWithoutResult(tx -> {
             Order order = orderRepository.findById(orderId).orElseThrow();
             order.setShippingAddress("12 Nguyễn Trãi, Q.5, TP.HCM");
+            order.setNewProvinceCode(null);
+            order.setNewProvinceName(null);
+            order.setNewWardCode(null);
+            order.setNewWardName(null);
+            order.setNewAddressPending(null);
+            order.setShippingLane(null);
+            order.setIslandSurcharge(null);
+            order.setShippingQuoteSnapshot(null);
             order.setProvinceCode(null);
             order.setProvinceName(null);
             order.setDistrictCode(null);
@@ -247,6 +258,10 @@ class LocationAndShippingTest {
         JsonNode legacy = call("GET", "/api/orders/" + orderId, token, null).data();
         assertThat(legacy.path("shippingAddress").asString()).isEqualTo("12 Nguyễn Trãi, Q.5, TP.HCM");
         assertThat(legacy.path("address").isNull()).isTrue();
+        assertThat(legacy.path("newAddress").isNull()).isTrue();
+        assertThat(legacy.path("newAddressPending").asBoolean()).isFalse();
+        assertThat(legacy.path("shippingLane").isNull()).isTrue();
+        assertThat(legacy.path("islandSurcharge").asInt()).isZero();
         JsonNode adminView = call("GET", "/api/admin/orders/" + orderId, adminToken, null).data();
         assertThat(adminView.path("shippingAddress").asString()).isEqualTo("12 Nguyễn Trãi, Q.5, TP.HCM");
     }
@@ -267,8 +282,8 @@ class LocationAndShippingTest {
         assertThat(order.status()).as(order.body().toString()).isEqualTo(201);
         JsonNode o = order.data();
         assertThat(o.path("subtotal").asInt()).isEqualTo(100_000);
-        assertThat(o.path("shippingFee").asInt()).isEqualTo(26_000);
-        assertThat(o.path("totalAmount").asInt()).isEqualTo(126_000);
+        assertThat(o.path("shippingFee").asInt()).isEqualTo(21_000);
+        assertThat(o.path("totalAmount").asInt()).isEqualTo(121_000);
         assertThat(o.path("shippingZone").asString()).isEqualTo("MIEN_NAM");
         assertThat(o.path("shippingZoneLabel").asString()).isEqualTo("Miền Nam");
         assertThat(o.path("parcelCount").asInt()).isEqualTo(1);
@@ -276,13 +291,13 @@ class LocationAndShippingTest {
         // admin: chi tiết và danh sách cũng có đủ các dòng tiền
         long orderId = o.path("id").asLong();
         JsonNode admin = call("GET", "/api/admin/orders/" + orderId, adminToken, null).data();
-        assertThat(admin.path("shippingFee").asInt()).isEqualTo(26_000);
-        assertThat(admin.path("totalAmount").asInt()).isEqualTo(126_000);
+        assertThat(admin.path("shippingFee").asInt()).isEqualTo(21_000);
+        assertThat(admin.path("totalAmount").asInt()).isEqualTo(121_000);
         JsonNode summary = findById(call("GET", "/api/admin/orders?size=100", adminToken, null).data().path("content"),
                 orderId);
         assertThat(summary.path("subtotal").asInt()).isEqualTo(100_000);
-        assertThat(summary.path("shippingFee").asInt()).isEqualTo(26_000);
-        assertThat(summary.path("totalAmount").asInt()).isEqualTo(126_000);
+        assertThat(summary.path("shippingFee").asInt()).isEqualTo(21_000);
+        assertThat(summary.path("totalAmount").asInt()).isEqualTo(121_000);
     }
 
     // phí khách thấy khác phí server tính (giỏ đổi giữa lúc báo giá và lúc đặt) -> 409 kèm phí mới, không tạo đơn
@@ -293,7 +308,7 @@ class LocationAndShippingTest {
         call("POST", "/api/cart/items", token, Map.of("productId", productId, "quantity", 1));
         int quoted = call("POST", "/api/shipping/quote", token, Map.of("provinceCode", 92)).data()
                 .path("totalFee").asInt();
-        assertThat(quoted).isEqualTo(26_000);
+        assertThat(quoted).isEqualTo(21_000);
         // giỏ đổi: thêm 1 cái -> 1.760 g -> 34.000
         call("POST", "/api/cart/items", token, Map.of("productId", productId, "quantity", 1));
         int stockBefore = stock(productId);
@@ -302,21 +317,21 @@ class LocationAndShippingTest {
         body.put("expectedShippingFee", quoted);
         Res conflict = call("POST", "/api/orders", token, body);
         assertThat(conflict.status()).isEqualTo(409);
-        assertThat(conflict.message()).contains("Phí vận chuyển đã thay đổi thành 34.000₫")
-                .contains("tổng thanh toán 234.000₫");
-        assertThat(conflict.data().path("shippingFee").asInt()).isEqualTo(34_000);
+        assertThat(conflict.message()).contains("Phí vận chuyển đã thay đổi thành 27.000₫")
+                .contains("tổng thanh toán 227.000₫");
+        assertThat(conflict.data().path("shippingFee").asInt()).isEqualTo(27_000);
         assertThat(conflict.data().path("subtotal").asInt()).isEqualTo(200_000);
-        assertThat(conflict.data().path("totalAmount").asInt()).isEqualTo(234_000);
+        assertThat(conflict.data().path("totalAmount").asInt()).isEqualTo(227_000);
         // không trừ kho, giỏ còn nguyên
         assertThat(stock(productId)).isEqualTo(stockBefore);
         assertThat(call("GET", "/api/cart", token, null).data().path("items").get(0).path("quantity").asInt())
                 .isEqualTo(2);
 
         // khách xác nhận phí mới
-        body.put("expectedShippingFee", 34_000);
+        body.put("expectedShippingFee", 27_000);
         Res ok = call("POST", "/api/orders", token, body);
         assertThat(ok.status()).as(ok.body().toString()).isEqualTo(201);
-        assertThat(ok.data().path("totalAmount").asInt()).isEqualTo(234_000);
+        assertThat(ok.data().path("totalAmount").asInt()).isEqualTo(227_000);
         assertThat(stock(productId)).isEqualTo(stockBefore - 2);
     }
 
@@ -395,6 +410,91 @@ class LocationAndShippingTest {
         assertThat(cleared.status()).isEqualTo(200);
         assertThat(cleared.data().path("defaultShippingAddress").isNull()).isTrue();
         assertThat(cleared.data().path("defaultAddress").isNull()).isTrue();
+    }
+
+    @Test
+    void newAddressEndpointValidatesAndPreservesDefaults() throws Exception {
+        Res result = call("GET", "/api/locations/new-address?districtCode=918&wardCode=31178", null, null);
+        assertThat(result.status()).isEqualTo(200);
+        assertThat(result.data().path("split").asBoolean()).isTrue();
+        JsonNode candidates = result.data().path("candidates");
+        assertThat(candidates.get(0).path("wardCode").asInt()).isEqualTo(31168);
+        assertThat(candidates.get(0).path("isDefault").asBoolean()).isTrue();
+        assertThat(candidates.get(1).path("isDefault").asBoolean()).isFalse();
+        assertThat(call("GET", "/api/locations/new-address?districtCode=916&wardCode=31178", null, null).status())
+                .isEqualTo(400);
+        assertThat(call("GET", "/api/locations/new-address?districtCode=918", null, null).status()).isEqualTo(400);
+        assertThat(call("GET", "/api/locations/new-address?districtCode=755", null, null).status()).isEqualTo(200);
+    }
+
+    @Test
+    void islandQuoteMatchesOrderAndSnapshot() throws Exception {
+        String token = newCustomer();
+        assertThat(call("POST", "/api/shipping/quote", token, Map.of("provinceCode", 77, "districtCode", 755))
+                .data().path("totalFee").asInt()).isZero();
+        long productId = createProduct(500, 10, 10, 10);
+        call("POST", "/api/cart/items", token, Map.of("productId", productId, "quantity", 2));
+        for (int[] dest : List.of(new int[]{77, 755}, new int[]{91, 911})) {
+            Res quote = call("POST", "/api/shipping/quote", token,
+                    Map.of("provinceCode", dest[0], "districtCode", dest[1]));
+            assertThat(quote.status()).isEqualTo(200);
+            assertThat(quote.data().path("islandSurcharge").asInt()).isEqualTo(30000);
+            assertThat(quote.data().path("islandSurchargeApplies").asBoolean()).isTrue();
+            assertThat(quote.data().path("lane").asString()).isEqualTo("INTRA_REGION");
+        }
+        Res provinceOnly = call("POST", "/api/shipping/quote", token, Map.of("provinceCode", 77));
+        assertThat(provinceOnly.data().path("islandSurcharge").asInt()).isZero();
+        assertThat(call("POST", "/api/shipping/quote", token,
+                Map.of("provinceCode", 92, "districtCode", 918)).status()).isEqualTo(200);
+        for (Map<String, Integer> invalid : List.of(Map.of("provinceCode", 92, "wardCode", 31178),
+                Map.of("provinceCode", 92, "districtCode", 755),
+                Map.of("provinceCode", 92, "districtCode", 916, "wardCode", 31178))) {
+            assertThat(call("POST", "/api/shipping/quote", token, invalid).status()).isEqualTo(400);
+        }
+        JsonNode quote = call("POST", "/api/shipping/quote", token,
+                Map.of("provinceCode", 77, "districtCode", 755)).data();
+        Map<String, Object> body = orderBody(77, 755, null, "Số 1");
+        body.put("expectedShippingFee", quote.path("totalFee").asInt());
+        Res order = call("POST", "/api/orders", token, body);
+        assertThat(order.status()).as(order.body().toString()).isEqualTo(201);
+        assertThat(order.data().path("shippingFee").asInt()).isEqualTo(quote.path("totalFee").asInt());
+        assertThat(order.data().path("islandSurcharge").asInt()).isEqualTo(30000);
+        assertThat(order.data().has("shippingQuoteSnapshot")).isFalse();
+        Order saved = orderRepository.findById(order.data().path("id").asLong()).orElseThrow();
+        JsonNode snapshot = JSON.readTree(saved.getShippingQuoteSnapshot());
+        assertThat(snapshot.path("totalFee").decimalValue()).isEqualByComparingTo(saved.getShippingFee());
+        assertThat(snapshot.path("schemaVersion").asInt()).isEqualTo(1);
+        assertThat(snapshot.path("originProvinceCode").asInt()).isEqualTo(92);
+        assertThat(snapshot.path("destination").path("districtCode").asInt()).isEqualTo(755);
+        assertThat(snapshot.path("parcels").get(0).path("contents").get(0).path("quantity").asInt()).isEqualTo(2);
+        assertThat(snapshot.path("quotedAt").asString()).isNotBlank();
+        assertThat(snapshot.path("rateVersion").asString()).isNotBlank();
+        assertThat(snapshot.path("parameters").path("weightStepGrams").asInt()).isEqualTo(500);
+    }
+
+    @Test
+    void splitAddressRequiresExplicitChoiceOrRemainsPending() throws Exception {
+        for (Integer chosen : Arrays.asList(null, 31120, 99999)) {
+            String token = newCustomer();
+            long productId = createProduct(500, 10, 10, 10);
+            call("POST", "/api/cart/items", token, Map.of("productId", productId, "quantity", 1));
+            Map<String, Object> body = orderBody(92, 918, 31178, "Số 1");
+            body.put("newWardCode", chosen);
+            Res result = call("POST", "/api/orders", token, body);
+            if (chosen != null && chosen == 99999) {
+                assertThat(result.status()).isEqualTo(400);
+                continue;
+            }
+            assertThat(result.status()).as(result.body().toString()).isEqualTo(201);
+            assertThat(result.data().path("newAddressPending").asBoolean()).isEqualTo(chosen == null);
+            if (chosen == null) {
+                assertThat(result.data().path("newAddress").isNull()).isTrue();
+            } else {
+                assertThat(result.data().path("newAddress").path("wardCode").asInt()).isEqualTo(chosen);
+                assertThat(result.data().path("newAddress").path("fullAddress").asString())
+                        .isEqualTo("Số 1, Phường Cái Khế, Thành phố Cần Thơ");
+            }
+        }
     }
 
     // ===== helpers =====

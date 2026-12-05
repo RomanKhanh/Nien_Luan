@@ -51,12 +51,18 @@ class PaymentServiceUnitTest {
         access = mock(OrderAccessGuard.class);
         gateway = mock(MoMoGateway.class);
         notifications = mock(NotificationService.class);
-        service = new PaymentService(payments, orders, access, gateway, notifications, new UnpaidOrderPolicy(24));
+        service = new PaymentService(new com.brainblocks.backend.service.order.OrderStatusRecorder(historyRepository()), payments, orders, access, gateway, notifications, new UnpaidOrderPolicy(24));
         order = Order.builder().id(41L).orderCode("BB-ORDERS-UNIT")
                 .subtotal(new BigDecimal("100000.00")).shippingFee(new BigDecimal("26000.00"))
                 .totalAmount(new BigDecimal("126000.00")).paymentMethod(PaymentMethod.MOMO)
                 .status(OrderStatus.PENDING).createdAt(LocalDateTime.now()).build();
         payment = Payment.builder().order(order).amount(order.getTotalAmount()).status(PaymentStatus.PENDING).build();
+    }
+
+    private com.brainblocks.backend.repository.OrderStatusHistoryRepository historyRepository() {
+        var repository = mock(com.brainblocks.backend.repository.OrderStatusHistoryRepository.class);
+        when(repository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        return repository;
     }
 
     private void callbackSetup() {
@@ -140,6 +146,10 @@ class PaymentServiceUnitTest {
         assertThat(payment.getPaidAt()).isNotNull();
         assertThat(payment.getTransactionId()).isEqualTo("txn-41");
         assertThat(order.getStatus()).isEqualTo(OrderStatus.CONFIRMED);
+        assertThat(order.getStatusHistory()).hasSize(1);
+        assertThat(order.getStatusHistory().getFirst().getChangedBy()).isEqualTo("SYSTEM");
+        assertThat(order.getStatusHistory().getFirst().getFromStatus()).isEqualTo(OrderStatus.PENDING);
+        assertThat(order.getStatusHistory().getFirst().getToStatus()).isEqualTo(OrderStatus.CONFIRMED);
         LocalDateTime paidAt = payment.getPaidAt();
         when(gateway.extractTransactionId(anyMap())).thenReturn("different-txn");
         assertThat(service.handleCallback(PaymentMethod.MOMO, Map.of())).isTrue();

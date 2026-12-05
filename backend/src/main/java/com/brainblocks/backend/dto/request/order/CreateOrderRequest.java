@@ -19,6 +19,7 @@ public record CreateOrderRequest(
         @NotNull(message = "Vui lòng chọn tỉnh/thành") Integer provinceCode,
         @NotNull(message = "Vui lòng chọn quận/huyện") Integer districtCode,
         Integer wardCode,
+        Integer newWardCode,
         @NotBlank(message = "Vui lòng nhập địa chỉ chi tiết")
         @Size(max = 255, message = "Địa chỉ chi tiết tối đa 255 ký tự")
         String addressDetail,

@@ -55,6 +55,7 @@ class OrdersApiTest {
     @MockitoBean GeminiService geminiService;
     @MockitoBean ProductEmbeddingService productEmbeddingService;
     @MockitoBean MoMoGateway gateway;
+    @Autowired org.springframework.jdbc.core.JdbcTemplate jdbc;
     private MockMvc mvc;
     private String admin;
     private String buyer;
@@ -477,6 +478,134 @@ class OrdersApiTest {
             pool.shutdownNow();
             assertThat(pool.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
         }
+    }
+
+    @Test
+    void failedDeliveryRequiresReasonCanRetryAndRecordsHistory() throws Exception {
+        long child = child(buyer);
+        add(buyer, 1);
+        var body = orderBody();
+        body.put("childAssignments", List.of(Map.of("productId", product, "childProfileId", child)));
+        long id = checkout(buyer, body).path("id").asLong();
+        var vouchersBefore = ok("GET", "/api/vouchers", buyer, null, 200);
+        var revenueBefore = ok("GET", "/api/admin/stats", admin, null, 200).path("deliveredRevenue");
+        advance(id, "SHIPPING");
+        String path = "/api/admin/orders/" + id + "/status";
+        for (var invalid : List.of(Map.of("status", "DELIVERY_FAILED"),
+                Map.of("status", "DELIVERY_FAILED", "note", "   "),
+                Map.of("status", "DELIVERY_FAILED", "note", "x".repeat(256)))) {
+            expect(call("PATCH", path, admin, invalid), 400);
+        }
+        ok("PATCH", path, admin, Map.of("status", "DELIVERY_FAILED", "note", "Khách không nghe máy"), 200);
+        assertThat(ok("GET", "/api/children/" + child + "/skill-profile", buyer, null, 200)
+                .path("totalProducts").asInt()).isZero();
+        assertThat(ok("GET", "/api/vouchers", buyer, null, 200)).isEqualTo(vouchersBefore);
+        assertThat(ok("GET", "/api/admin/stats", admin, null, 200).path("deliveredRevenue")).isEqualTo(revenueBefore);
+        assertThat(detail(buyer, id).path("deliveredAt").isNull()).isTrue();
+        expect(call("POST", reviewPath(), buyer, Map.of("rating", 5, "comment", "Test")), 400);
+        status(id, "SHIPPING");
+        status(id, "DELIVERED");
+        JsonNode order = detail(buyer, id);
+        assertThat(order.path("codCollectedAt").asString()).isEqualTo(order.path("deliveredAt").asString());
+        var delivered = java.time.LocalDateTime.parse(order.path("deliveredAt").asString());
+        assertThat(java.time.LocalDateTime.parse(order.path("returnRequestDeadline").asString()))
+                .isEqualTo(delivered.plusDays(7));
+        JsonNode history = order.path("statusHistory");
+        assertThat(history.size()).isEqualTo(6);
+        assertThat(history.path(0).path("fromStatus").isNull()).isTrue();
+        assertThat(history.path(0).path("changedBy").asString()).isEqualTo("CUSTOMER");
+        var states = List.of("PENDING", "CONFIRMED", "SHIPPING", "DELIVERY_FAILED", "SHIPPING", "DELIVERED");
+        for (int i = 0; i < states.size(); i++) {
+            assertThat(history.path(i).path("toStatus").asString()).isEqualTo(states.get(i));
+            assertThat(history.path(i).path("changedAt").isNull()).isFalse();
+            if (i > 0) {
+                assertThat(history.path(i).path("fromStatus").asString()).isEqualTo(states.get(i - 1));
+                assertThat(history.path(i).path("changedBy").asString()).isEqualTo("ADMIN");
+            }
+        }
+        assertThat(history.path(3).path("note").asString()).isEqualTo("Khách không nghe máy");
+        assertThat(ok("GET", "/api/admin/orders/" + id, admin, null, 200).path("statusHistory")).isEqualTo(history);
+        assertThat(myOrders(buyer).path(0).path("statusHistory")).isEqualTo(history);
+    }
+
+    @Test
+    void failedDeliveryCanBeCancelledAndRestoresStockOnce() throws Exception {
+        long voucherId = 0;
+        for (JsonNode voucher : ok("GET", "/api/vouchers", buyer, null, 200)) {
+            if (voucher.path("type").asString().equals("AMOUNT_OFF")) voucherId = voucher.path("id").asLong();
+        }
+        assertThat(voucherId).isPositive();
+        add(buyer, 1);
+        var body = orderBody();
+        body.put("discountVoucherId", voucherId);
+        long id = checkout(buyer, body).path("id").asLong();
+        advance(id, "SHIPPING");
+        ok("PATCH", "/api/admin/orders/" + id + "/status", admin,
+                Map.of("status", "DELIVERY_FAILED", "note", "Sai địa chỉ"), 200);
+        assertThat(stock()).isEqualTo(9);
+        status(id, "CANCELLED");
+        assertThat(stock()).isEqualTo(10);
+        for (JsonNode voucher : ok("GET", "/api/vouchers", buyer, null, 200)) {
+            if (voucher.path("id").asLong() == voucherId) {
+                assertThat(voucher.path("status").asString()).isEqualTo("AVAILABLE");
+                assertThat(voucher.path("orderId").isNull()).isTrue();
+            }
+        }
+        expect(call("PATCH", "/api/admin/orders/" + id + "/status", admin, Map.of("status", "CANCELLED")), 400);
+        assertThat(stock()).isEqualTo(10);
+    }
+
+    @Test
+    void expiredMomoAndApprovedCancellationRecordCorrectActor() throws Exception {
+        long expired = place(buyer, "MOMO");
+        jdbc.update("UPDATE orders SET created_at = ? WHERE id = ?", java.time.LocalDateTime.now().minusDays(3), expired);
+        assertThat(context.getBean(com.brainblocks.backend.service.order.OrderService.class)
+                .cancelIfUnpaidExpired(expired, java.time.LocalDateTime.now())).isTrue();
+        assertThat(detail(buyer, expired).path("statusHistory").path(1).path("changedBy").asString())
+                .isEqualTo("SYSTEM");
+        long cancelled = place(buyer, "COD");
+        status(cancelled, "CONFIRMED");
+        context.getBean(com.brainblocks.backend.service.order.AdminOrderService.class).cancelForApprovedRequest(cancelled);
+        JsonNode history = detail(buyer, cancelled).path("statusHistory").path(2);
+        assertThat(history.path("changedBy").asString()).isEqualTo("ADMIN");
+        assertThat(history.path("note").asString()).isEqualTo("Duyệt yêu cầu hủy của khách");
+    }
+
+    @Test
+    void momoDeliveryDoesNotCollectCodAndCustomerCancellationHasHistory() throws Exception {
+        long id = place(buyer, "MOMO");
+        advance(id, "DELIVERED");
+        assertThat(detail(buyer, id).path("deliveredAt").isNull()).isFalse();
+        assertThat(detail(buyer, id).path("codCollectedAt").isNull()).isTrue();
+        long cancelled = place(buyer, "COD");
+        ok("PATCH", "/api/orders/" + cancelled + "/cancel", buyer, null, 200);
+        assertThat(detail(buyer, cancelled).path("statusHistory").path(1).path("changedBy").asString())
+                .isEqualTo("CUSTOMER");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"RETURN", "EXCHANGE", "QUALITY"})
+    void complaintRequestMustBeWithinSevenDaysAfterDelivery(String type) throws Exception {
+        long id = place(buyer, "COD");
+        advance(id, "DELIVERED");
+        String path = "/api/orders/" + id + "/complaints";
+        var request = new org.springframework.mock.web.MockMultipartFile("request", "", "application/json",
+                JSON.writeValueAsBytes(Map.of("type", type, "content", "Sản phẩm thiếu chi tiết")));
+        var video = new org.springframework.mock.web.MockMultipartFile("unboxingVideo", "open.mp4", "video/mp4",
+                new byte[]{0,0,0,24,102,116,121,112,109,112,52,50,0,0,0,0,109,112,52,50,105,115,111,109});
+        var result = mvc.perform(MockMvcRequestBuilders.multipart(path).file(request).file(video)
+                .header("Authorization", "Bearer " + buyer)).andReturn().getResponse();
+        assertThat(result.getStatus()).as(result.getContentAsString()).isEqualTo(201);
+        jdbc.update("UPDATE orders SET delivered_at = ? WHERE id = ?", java.time.LocalDateTime.now().minusDays(8), id);
+        result = mvc.perform(MockMvcRequestBuilders.multipart(path).file(request).file(video)
+                .header("Authorization", "Bearer " + buyer)).andReturn().getResponse();
+        assertThat(result.getStatus()).isEqualTo(400);
+        assertThat(result.getContentAsString(StandardCharsets.UTF_8)).contains(
+                "Đã quá hạn 7 ngày kể từ khi nhận hàng để gửi yêu cầu đổi, trả hoặc khiếu nại chất lượng");
+        jdbc.update("UPDATE orders SET delivered_at = NULL WHERE id = ?", id);
+        result = mvc.perform(MockMvcRequestBuilders.multipart(path).file(request).file(video)
+                .header("Authorization", "Bearer " + buyer)).andReturn().getResponse();
+        assertThat(result.getStatus()).isEqualTo(400);
     }
 
     private Response competingCheckout(String token, CountDownLatch ready, CountDownLatch start) throws Exception {

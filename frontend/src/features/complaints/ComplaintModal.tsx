@@ -7,7 +7,9 @@ import { DropdownSelect } from '@/components/ui/DropdownSelect'
 import { Field, Input, Textarea } from '@/components/ui/Field'
 import { Modal } from '@/components/ui/Modal'
 import { useToast } from '@/components/ui/Toast'
+import { formatDateTime } from '@/lib/format'
 import { COMPLAINT_ALLOWED, COMPLAINT_TYPE } from '@/lib/labels'
+import { useNow } from '@/lib/useNow'
 
 // đổi / trả hàng bắt buộc kèm video mở hàng (khớp ComplaintService.EVIDENCE_REQUIRED_TYPES);
 // khiếu nại chất lượng chỉ có ảnh / video minh họa, không bắt buộc
@@ -41,15 +43,37 @@ function checkFile(file: File, allowImages: boolean): string | null {
 
 // gửi phản hồi / khiếu nại / yêu cầu đổi - trả - huỷ cho một đơn (mockup màn 13)
 // chỉ mount nội dung khi mở để form luôn bắt đầu trống
-export function ComplaintModal({ open, onClose, order }: { open: boolean; onClose: () => void; order: Order }) {
-  return open ? <ComplaintForm onClose={onClose} order={order} /> : null
+export function ComplaintModal({
+  open,
+  onClose,
+  order,
+  returnWindowExpired,
+}: {
+  open: boolean
+  onClose: () => void
+  order: Order
+  returnWindowExpired?: boolean
+}) {
+  return open ? <ComplaintForm onClose={onClose} order={order} returnWindowExpired={returnWindowExpired} /> : null
 }
 
-function ComplaintForm({ onClose, order }: { onClose: () => void; order: Order }) {
-  const allowedTypes = (Object.keys(COMPLAINT_TYPE) as ComplaintType[]).filter((t) =>
-    COMPLAINT_ALLOWED[t].includes(order.status),
+function ComplaintForm({
+  onClose,
+  order,
+  returnWindowExpired,
+}: {
+  onClose: () => void
+  order: Order
+  returnWindowExpired?: boolean
+}) {
+  const now = useNow()
+  const expired =
+    returnWindowExpired ??
+    (order.returnRequestDeadline !== null && new Date(order.returnRequestDeadline).getTime() < now)
+  const allowedTypes = (Object.keys(COMPLAINT_TYPE) as ComplaintType[]).filter(
+    (t) => COMPLAINT_ALLOWED[t].includes(order.status) && !(expired && ATTACHABLE.includes(t)),
   )
-  const [type, setType] = useState<ComplaintType>(allowedTypes[0])
+  const [type, setType] = useState<ComplaintType>(allowedTypes[0] ?? 'OTHER')
   // orderItemId -> số lượng bị lỗi; không chọn dòng nào = khiếu nại chung cả đơn
   const [quantities, setQuantities] = useState<Record<number, number>>({})
   const [content, setContent] = useState('')
@@ -134,7 +158,13 @@ function ComplaintForm({ onClose, order }: { onClose: () => void; order: Order }
         <Field
           label="Loại yêu cầu"
           htmlFor="complaintType"
-          hint={order.status !== 'DELIVERED' ? 'Đổi / trả hàng mở sau khi đơn đã giao.' : undefined}
+          hint={
+            order.status !== 'DELIVERED'
+              ? 'Đổi / trả hàng mở sau khi đơn đã giao.'
+              : expired
+                ? `Đã quá hạn gửi yêu cầu đổi, trả hoặc khiếu nại chất lượng${order.returnRequestDeadline ? ` (hạn ${formatDateTime(order.returnRequestDeadline)})` : ''}.`
+                : undefined
+          }
         >
           <DropdownSelect
             id="complaintType"

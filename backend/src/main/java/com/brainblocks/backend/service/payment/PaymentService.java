@@ -12,6 +12,7 @@ import com.brainblocks.backend.exception.ResourceNotFoundException;
 import com.brainblocks.backend.repository.OrderRepository;
 import com.brainblocks.backend.repository.PaymentRepository;
 import com.brainblocks.backend.service.notification.NotificationService;
+import com.brainblocks.backend.service.order.OrderStatusRecorder;
 import com.brainblocks.backend.service.order.OrderAccessGuard;
 import com.brainblocks.backend.service.order.OrderService;
 import com.brainblocks.backend.service.order.UnpaidOrderPolicy;
@@ -30,6 +31,7 @@ import java.util.Map;
 @Service
 @RequiredArgsConstructor
 public class PaymentService {
+    private final OrderStatusRecorder statusRecorder;
     private final PaymentRepository paymentRepository;
     private final OrderRepository orderRepository;
     private final OrderAccessGuard orderAccessGuard;
@@ -118,7 +120,7 @@ public class PaymentService {
             payment.setTransactionId(gateway.extractTransactionId(params));
             payment.setPaidAt(LocalDateTime.now());
             if (order.getStatus() == OrderStatus.PENDING) {
-                order.setStatus(OrderStatus.CONFIRMED);
+                statusRecorder.change(order, OrderStatus.CONFIRMED, "SYSTEM", null);
             } else if (order.getStatus() == OrderStatus.CANCELLED) {
                 // tiền đã bị trừ thật (khách trả qua link MoMo mở từ trước khi hủy) nên vẫn ghi nhận SUCCESS cho đúng sổ,
                 // không mở lại đơn (kho đã hoàn, hàng đã về giỏ); báo admin hoàn tiền thủ công vì chưa có API hoàn tiền

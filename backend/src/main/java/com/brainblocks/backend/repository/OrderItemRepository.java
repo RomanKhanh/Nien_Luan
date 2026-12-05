@@ -25,7 +25,7 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, Long> {
     // số lượng đã bán, không tính đơn bị loại trừ (đơn đã hủy)
     @Query("""
             select coalesce(sum(oi.quantity), 0) from OrderItem oi
-            where oi.product.id = :productId and oi.order.status <> :excluded
+            where oi.product.id = :productId and oi.order.status <> :excluded and oi.order.status <> com.brainblocks.backend.enums.OrderStatus.DELIVERY_FAILED
             """)
     long sumSoldQuantity(@Param("productId") Long productId, @Param("excluded") OrderStatus excluded);
 
@@ -34,7 +34,7 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, Long> {
             select oi.product.id as productId, oi.product.name as productName,
                    sum(oi.quantity) as quantity, sum(oi.unitPrice * oi.quantity) as revenue
             from OrderItem oi
-            where oi.order.status <> :excluded
+            where oi.order.status <> :excluded and oi.order.status <> com.brainblocks.backend.enums.OrderStatus.DELIVERY_FAILED
             group by oi.product.id, oi.product.name
             order by sum(oi.quantity) desc, oi.product.id
             """)

@@ -10,7 +10,15 @@ import { formatDateTime, formatPrice } from '@/lib/format'
 import { ORDER_STATUS } from '@/lib/labels'
 import { AccountShell } from '../account/AccountShell'
 
-const TABS: (OrderStatus | 'ALL')[] = ['ALL', 'PENDING', 'CONFIRMED', 'SHIPPING', 'DELIVERED', 'CANCELLED']
+const TABS: (OrderStatus | 'ALL')[] = [
+  'ALL',
+  'PENDING',
+  'CONFIRMED',
+  'SHIPPING',
+  'DELIVERY_FAILED',
+  'DELIVERED',
+  'CANCELLED',
+]
 
 export default function OrdersPage() {
   const orders = useQuery({ queryKey: ['orders'], queryFn: orderApi.list })

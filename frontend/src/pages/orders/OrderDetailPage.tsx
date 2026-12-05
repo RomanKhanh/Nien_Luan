@@ -17,6 +17,7 @@ import { WriteReviewModal } from '@/features/reviews/WriteReviewModal'
 import { voucherKey } from '@/features/vouchers/vouchers'
 import { formatDateTime, formatPrice } from '@/lib/format'
 import { PAYMENT_METHOD } from '@/lib/labels'
+import { useNow } from '@/lib/useNow'
 import { AccountShell } from '../account/AccountShell'
 
 export default function OrderDetailPage() {
@@ -25,6 +26,7 @@ export default function OrderDetailPage() {
   const justPlaced = Boolean((location.state as { placed?: boolean } | null)?.placed)
   const toast = useToast()
   const queryClient = useQueryClient()
+  const now = useNow()
   const order = useQuery({ queryKey: ['order', id], queryFn: () => orderApi.get(id), enabled: id > 0 })
   const myReviews = useQuery({ queryKey: ['my-reviews'], queryFn: feedbackApi.myReviews })
   const [confirmCancel, setConfirmCancel] = useState(false)
@@ -64,6 +66,8 @@ export default function OrderDetailPage() {
   const canCancel = o.status === 'PENDING'
   // đơn khách tự huỷ lúc chờ xác nhận: hàng đã về giỏ, không còn gì để phản hồi (ComplaintService cũng chặn)
   const showFeedback = !canCancel && !o.cancelledByCustomer
+  const returnWindowExpired =
+    o.returnRequestDeadline !== null && new Date(o.returnRequestDeadline).getTime() < now
 
   return (
     <AccountShell>
@@ -100,10 +104,13 @@ export default function OrderDetailPage() {
         <h1 className="h1">Đơn {o.orderCode}</h1>
         <OrderStatusBadge status={o.status} />
       </div>
-      <p className="mt-1 text-[13.5px] text-ink-muted">Đặt lúc {formatDateTime(o.createdAt)}</p>
+      <p className="mt-1 text-[13.5px] text-ink-muted">
+        Đặt lúc {formatDateTime(o.createdAt)}
+        {o.deliveredAt && ` · Đã nhận hàng lúc ${formatDateTime(o.deliveredAt)}`}
+      </p>
 
       <div className="card mt-5 bg-sky-soft/50 p-5">
-        <OrderTimeline status={o.status} />
+        <OrderTimeline status={o.status} history={o.statusHistory} />
       </div>
 
       <div className="mt-5 grid gap-5 md:grid-cols-[1.4fr_1fr]">
@@ -146,7 +153,8 @@ export default function OrderDetailPage() {
             <p className="font-semibold">
               {o.receiverName} · {o.receiverPhone}
             </p>
-            <p className="mt-1 text-ink-2">{o.shippingAddress}</p>
+            <p className="mt-1 text-ink-2">{o.newAddress ? o.newAddress.fullAddress : o.shippingAddress}</p>
+            {o.newAddress && <p className="mt-0.5 text-[12.5px] text-ink-muted">{`(trước đây: ${o.shippingAddress})`}</p>}
             <p className="mt-3 text-ink-muted">{PAYMENT_METHOD[o.paymentMethod]}</p>
           </section>
           {o.paymentMethod === 'MOMO' && <PaymentPanel order={o} />}
@@ -161,6 +169,12 @@ export default function OrderDetailPage() {
                 <Button variant="secondary" block onClick={() => setComplaintOpen(true)}>
                   {o.status === 'DELIVERED' ? 'Yêu cầu đổi / trả · khiếu nại' : 'Gửi phản hồi về đơn'}
                 </Button>
+              )}
+              {o.status === 'DELIVERED' && o.returnRequestDeadline && (
+                <p className={`text-[12.5px] ${returnWindowExpired ? 'font-semibold text-danger' : 'text-ink-muted'}`}>
+                  Hạn gửi yêu cầu đổi/trả: {formatDateTime(o.returnRequestDeadline)}
+                  {returnWindowExpired && ' (Đã quá hạn)'}
+                </p>
               )}
               {o.status === 'CONFIRMED' && (
                 <p className="text-[12.5px] text-ink-muted">
@@ -184,7 +198,12 @@ export default function OrderDetailPage() {
         onConfirm={() => cancel.mutate()}
         onClose={() => setConfirmCancel(false)}
       />
-      <ComplaintModal open={complaintOpen} onClose={() => setComplaintOpen(false)} order={o} />
+      <ComplaintModal
+        open={complaintOpen}
+        onClose={() => setComplaintOpen(false)}
+        order={o}
+        returnWindowExpired={returnWindowExpired}
+      />
       {reviewing && (
         <WriteReviewModal
           open

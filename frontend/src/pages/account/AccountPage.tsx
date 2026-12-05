@@ -143,6 +143,7 @@ function ProfileForm({ profile }: { profile: UserProfile }) {
             idPrefix="profile"
             value={addressValue}
             onChange={changeAddress}
+            allowNewWardSelect={false}
             errors={{
               provinceCode: errors.provinceCode?.message,
               districtCode: errors.districtCode?.message,

@@ -4,6 +4,7 @@ import type {
   DocumentStatus,
   Gender,
   OrderStatus,
+  OrderStatusActor,
   PaymentMethod,
   PaymentStatus,
 } from '@/api/types'
@@ -15,6 +16,7 @@ export const ORDER_STATUS: Record<OrderStatus, { label: string; tone: Tone }> = 
   PENDING: { label: 'Chờ xác nhận', tone: 'amber' },
   CONFIRMED: { label: 'Đã xác nhận', tone: 'blue' },
   SHIPPING: { label: 'Đang giao', tone: 'violet' },
+  DELIVERY_FAILED: { label: 'Giao thất bại', tone: 'amber' },
   DELIVERED: { label: 'Đã giao', tone: 'green' },
   CANCELLED: { label: 'Đã huỷ', tone: 'red' },
 }
@@ -25,9 +27,16 @@ export const ORDER_FLOW: OrderStatus[] = ['PENDING', 'CONFIRMED', 'SHIPPING', 'D
 export const ORDER_NEXT: Record<OrderStatus, OrderStatus[]> = {
   PENDING: ['CONFIRMED', 'CANCELLED'],
   CONFIRMED: ['SHIPPING', 'CANCELLED'],
-  SHIPPING: ['DELIVERED'],
+  SHIPPING: ['DELIVERED', 'DELIVERY_FAILED'],
+  DELIVERY_FAILED: ['SHIPPING', 'CANCELLED'],
   DELIVERED: [],
   CANCELLED: [],
+}
+
+export const ORDER_STATUS_ACTOR: Record<OrderStatusActor, string> = {
+  CUSTOMER: 'Khách hàng',
+  ADMIN: 'Cửa hàng',
+  SYSTEM: 'Hệ thống',
 }
 
 export const PAYMENT_METHOD: Record<PaymentMethod, string> = {
@@ -56,7 +65,7 @@ export const COMPLAINT_ALLOWED: Record<ComplaintType, OrderStatus[]> = {
   EXCHANGE: ['DELIVERED'],
   QUALITY: ['DELIVERED'],
   CANCEL: ['CONFIRMED'],
-  OTHER: ['PENDING', 'CONFIRMED', 'SHIPPING', 'DELIVERED', 'CANCELLED'],
+  OTHER: ['PENDING', 'CONFIRMED', 'SHIPPING', 'DELIVERY_FAILED', 'DELIVERED', 'CANCELLED'],
 }
 
 export const GENDER: Record<Gender, string> = {

@@ -23,6 +23,6 @@ public class ShippingController {
     // phí vận chuyển giỏ hàng hiện tại tới tỉnh đã chọn ở trang thanh toán
     @PostMapping("/quote")
     public ResponseEntity<ApiResponse<ShippingQuoteResponse>> quote(@Valid @RequestBody ShippingQuoteRequest request) {
-        return ResponseEntity.ok(ApiResponse.success(shippingQuoteService.quoteCurrentCart(request.provinceCode())));
+        return ResponseEntity.ok(ApiResponse.success(shippingQuoteService.quoteCurrentCart(request.provinceCode(), request.districtCode(), request.wardCode())));
     }
 }

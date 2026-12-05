@@ -1,9 +1,11 @@
 package com.brainblocks.backend.service.shipping;
 
 import com.brainblocks.backend.enums.Region;
+import com.brainblocks.backend.enums.ShippingLane;
 import com.brainblocks.backend.service.shipping.ShippingProperties.BulkySurcharge;
+import com.brainblocks.backend.service.shipping.ShippingProperties.IslandSurcharge;
+import com.brainblocks.backend.service.shipping.ShippingProperties.LaneRates;
 import com.brainblocks.backend.service.shipping.ShippingProperties.ZoneRate;
-import com.brainblocks.backend.service.shipping.ShippingProperties.ZoneRates;
 import com.brainblocks.backend.service.shipping.ShippingQuote.Parcel;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -38,14 +40,33 @@ class ShippingCalculatorTest {
 
     private final ShippingCalculator calculator = new ShippingCalculator(defaults());
 
-    static ShippingProperties defaults() {
-        return new ShippingProperties(6000, 20_000, 500, money(500), rates(22000, 4000, 30000, 5500, 36000, 6500),
-                new BulkySurcharge(money(20000), 30_000, 100));
+    @Test
+    void intraProvinceRateUsesTheSameWeightSteps() {
+        ShippingQuote quote = calculator.quote(Region.MIEN_NAM, ShippingLane.INTRA_PROVINCE, false,
+                List.of(compact(1001)));
+        assertMoney(quote.baseFee(), 24000);
+        assertMoney(quote.islandSurcharge(), 0);
     }
 
-    static ZoneRates rates(int southFirst, int southNext, int centralFirst, int centralNext, int northFirst,
+    @Test
+    void islandSurchargeIsOncePerOrderEvenWithSeveralParcels() {
+        ShippingQuote quote = calculator.quote(Region.MIEN_NAM, ShippingLane.INTRA_REGION, true,
+                List.of(times(compact(15000), 3)));
+        assertThat(quote.parcelCount()).isEqualTo(3);
+        assertMoney(quote.islandSurcharge(), 30000);
+        assertThat(quote.totalFee()).isEqualByComparingTo(quote.baseFee().add(quote.bulkySurcharge())
+                .add(quote.islandSurcharge()));
+        assertMoney(calculator.quote(Region.MIEN_NAM, ShippingLane.INTRA_REGION, true, List.of()).totalFee(), 0);
+    }
+
+    static ShippingProperties defaults() {
+        return new ShippingProperties(6000, 20_000, 500, money(500), 92, "test-v1", rates(22000, 4000, 30000, 5500, 36000, 6500),
+                new IslandSurcharge(money(30000)), new BulkySurcharge(money(20000), 30_000, 100));
+    }
+
+    static LaneRates rates(int southFirst, int southNext, int centralFirst, int centralNext, int northFirst,
                            int northNext) {
-        return new ZoneRates(new ZoneRate(money(southFirst), money(southNext)),
+        return new LaneRates(new ZoneRate(money(18000), money(3000)), new ZoneRate(money(southFirst), money(southNext)),
                 new ZoneRate(money(centralFirst), money(centralNext)), new ZoneRate(money(northFirst), money(northNext)));
     }
 
@@ -69,7 +90,7 @@ class ShippingCalculatorTest {
 
     // Miền Nam
     private ShippingQuote quote(ShippingItem... items) {
-        return calculator.quote(Region.MIEN_NAM, List.of(items));
+        return calculator.quote(Region.MIEN_NAM, ShippingLane.INTRA_REGION, false, List.of(items));
     }
 
     private static void assertMoney(BigDecimal actual, long expected) {
@@ -80,7 +101,7 @@ class ShippingCalculatorTest {
     class EmptyOrder {
         @Test
         void emptyOrderCostsNothing() {
-            ShippingQuote q = calculator.quote(Region.MIEN_BAC, List.of());
+            ShippingQuote q = calculator.quote(Region.MIEN_BAC, ShippingLane.INTER_REGION, false, List.of());
             assertThat(q.parcelCount()).isZero();
             assertThat(q.parcels()).isEmpty();
             assertThat(q.actualWeightGrams()).isZero();
@@ -125,16 +146,16 @@ class ShippingCalculatorTest {
         @Test
         void eachRegionUsesItsOwnRates() {
             ShippingItem kilo = compact(1000); // 2 bậc
-            assertMoney(calculator.quote(Region.MIEN_NAM, List.of(kilo)).baseFee(), 22000 + 4000);
-            assertMoney(calculator.quote(Region.MIEN_TRUNG, List.of(kilo)).baseFee(), 30000 + 5500);
-            assertMoney(calculator.quote(Region.MIEN_BAC, List.of(kilo)).baseFee(), 36000 + 6500);
-            assertThat(calculator.quote(Region.MIEN_TRUNG, List.of(kilo)).zone()).isEqualTo(Region.MIEN_TRUNG);
+            assertMoney(calculator.quote(Region.MIEN_NAM, ShippingLane.INTRA_REGION, false, List.of(kilo)).baseFee(), 22000 + 4000);
+            assertMoney(calculator.quote(Region.MIEN_TRUNG, ShippingLane.ADJACENT_REGION, false, List.of(kilo)).baseFee(), 30000 + 5500);
+            assertMoney(calculator.quote(Region.MIEN_BAC, ShippingLane.INTER_REGION, false, List.of(kilo)).baseFee(), 36000 + 6500);
+            assertThat(calculator.quote(Region.MIEN_TRUNG, ShippingLane.ADJACENT_REGION, false, List.of(kilo)).zone()).isEqualTo(Region.MIEN_TRUNG);
         }
 
         // đồ chơi 650 g, hộp 30 x 22 x 8 cm (5.280 cm³ -> 880 g quy đổi): tính theo 880 g, 2 bậc
         @Test
         void typicalToyIsChargedByVolumetricWeight() {
-            ShippingQuote q = calculator.quote(Region.MIEN_BAC, List.of(item(1L, "Robot dò đường", 650, 30, 22, 8)));
+            ShippingQuote q = calculator.quote(Region.MIEN_BAC, ShippingLane.INTER_REGION, false, List.of(item(1L, "Robot dò đường", 650, 30, 22, 8)));
             assertThat(q.actualWeightGrams()).isEqualTo(650);
             assertThat(q.volumetricWeightGrams()).isEqualTo(880);
             assertThat(q.chargeableWeightGrams()).isEqualTo(880);
@@ -359,12 +380,12 @@ class ShippingCalculatorTest {
         // phí cấu hình lẻ vẫn được làm tròn lên bội 500đ, kể cả phụ phí cồng kềnh
         @Test
         void feesAreRoundedUpToRoundingStep() {
-            ShippingProperties props = new ShippingProperties(6000, 20_000, 500, money(500),
-                    rates(15100, 2600, 30000, 5500, 36000, 6500), new BulkySurcharge(money(20001), 30_000, 100));
+            ShippingProperties props = new ShippingProperties(6000, 20_000, 500, money(500), 92, "test-v1",
+                    rates(15100, 2600, 30000, 5500, 36000, 6500), new IslandSurcharge(money(30000)), new BulkySurcharge(money(20001), 30_000, 100));
             ShippingCalculator odd = new ShippingCalculator(props);
-            assertMoney(odd.quote(Region.MIEN_NAM, List.of(compact(500))).baseFee(), 15500);
-            assertMoney(odd.quote(Region.MIEN_NAM, List.of(compact(1000))).baseFee(), 18000); // 17.700
-            assertMoney(odd.quote(Region.MIEN_NAM, List.of(item(1L, "Gấu bông", 200, 40, 30, 30))).bulkySurcharge(),
+            assertMoney(odd.quote(Region.MIEN_NAM, ShippingLane.INTRA_REGION, false, List.of(compact(500))).baseFee(), 15500);
+            assertMoney(odd.quote(Region.MIEN_NAM, ShippingLane.INTRA_REGION, false, List.of(compact(1000))).baseFee(), 18000); // 17.700
+            assertMoney(odd.quote(Region.MIEN_NAM, ShippingLane.INTRA_REGION, false, List.of(item(1L, "Gấu bông", 200, 40, 30, 30))).bulkySurcharge(),
                     20500);
         }
 

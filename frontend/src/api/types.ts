@@ -174,7 +174,16 @@ export interface Cart {
   totalAmount: number
 }
 
-export type OrderStatus = 'PENDING' | 'CONFIRMED' | 'SHIPPING' | 'DELIVERED' | 'CANCELLED'
+export type OrderStatus = 'PENDING' | 'CONFIRMED' | 'SHIPPING' | 'DELIVERY_FAILED' | 'DELIVERED' | 'CANCELLED'
+export type OrderStatusActor = 'CUSTOMER' | 'ADMIN' | 'SYSTEM'
+
+export interface OrderStatusHistoryEntry {
+  fromStatus: OrderStatus | null
+  toStatus: OrderStatus
+  changedBy: OrderStatusActor
+  note: string | null
+  changedAt: string
+}
 // khớp enum PaymentMethod ở backend (VNPay chưa tích hợp nên không có)
 export type PaymentMethod = 'COD' | 'MOMO'
 export type PaymentStatus = 'PENDING' | 'SUCCESS' | 'FAILED'
@@ -208,12 +217,19 @@ export interface Order {
   shippingAddress: string
   // null ở đơn đặt trước khi có địa chỉ 3 cấp
   address: Address | null
-  // subtotal: tiền hàng; đơn cũ: shippingFee = 0, miền / số kiện = null
+  // địa chỉ mới 2 cấp (sau sáp nhập 07/2025); null ở đơn cũ hoặc khi chưa xác định được xã mới
+  newAddress: NewAddress | null
+  // true khi đơn có địa chỉ cũ 3 cấp nhưng xã cũ bị chia và khách không chọn (cần admin xử lý)
+  newAddressPending: boolean
+  // subtotal: tiền hàng; đơn cũ: shippingFee = 0, miền / tuyến / số kiện = null
   // totalAmount = subtotal + shippingFee - shippingDiscount (voucher freeship) - discountAmount (voucher giảm giá)
   subtotal: number
   shippingFee: number
   shippingZone: ShippingRegion | null
   shippingZoneLabel: string | null
+  shippingLane: ShippingLane | null
+  shippingLaneLabel: string | null
+  islandSurcharge: number
   parcelCount: number | null
   shippingDiscount: number
   discountAmount: number
@@ -224,6 +240,10 @@ export interface Order {
   cancelledByCustomer: boolean
   // đơn MoMo chưa thanh toán: quá hạn này đơn tự huỷ (UnpaidOrderPolicy); null ở đơn khác
   paymentDeadline: string | null
+  deliveredAt: string | null
+  codCollectedAt: string | null
+  returnRequestDeadline: string | null
+  statusHistory: OrderStatusHistoryEntry[]
   items: OrderItem[]
   createdAt: string
 }
@@ -248,6 +268,8 @@ export interface CreateOrderRequest {
   districtCode: number
   // null khi huyện không có cấp xã
   wardCode: number | null
+  // xã mới (sau sáp nhập 07/2025) khách chọn khi xã cũ bị chia
+  newWardCode?: number
   addressDetail: string
   paymentMethod: PaymentMethod
   // phí ship khách đã thấy; server tự tính lại, lệch thì trả 409 kèm phí mới
@@ -258,9 +280,32 @@ export interface CreateOrderRequest {
   childAssignments: { productId: number; childProfileId: number }[]
 }
 
-// ===== Địa chỉ (63 tỉnh/thành trước sáp nhập 07/2025) & phí vận chuyển =====
+// ===== Địa chỉ (63 tỉnh/thành trước sáp nhập 07/2025 & địa giới mới 07/2025) & phí vận chuyển =====
 
 export type ShippingRegion = 'MIEN_NAM' | 'MIEN_TRUNG' | 'MIEN_BAC'
+export type ShippingLane = 'INTRA_PROVINCE' | 'INTRA_REGION' | 'ADJACENT_REGION' | 'INTER_REGION'
+
+export interface NewAddressCandidate {
+  provinceCode: number
+  provinceName: string
+  wardCode: number
+  wardName: string
+  scope: 'FULL' | 'PARTIAL'
+  isDefault: boolean
+}
+
+export interface NewAddressLookup {
+  split: boolean
+  candidates: NewAddressCandidate[]
+}
+
+export interface NewAddress {
+  provinceCode: number
+  provinceName: string
+  wardCode: number
+  wardName: string
+  fullAddress: string
+}
 
 export interface LocationOption {
   code: number
@@ -303,12 +348,16 @@ export interface ShippingQuote {
   provinceName: string
   zone: ShippingRegion
   zoneLabel: string
+  lane: ShippingLane
+  laneLabel: string
   actualWeightGrams: number
   volumetricWeightGrams: number
   chargeableWeightGrams: number
   parcelCount: number
   baseFee: number
   bulkySurcharge: number
+  islandSurcharge: number
+  islandSurchargeApplies: boolean
   totalFee: number
   warnings: string[]
 }

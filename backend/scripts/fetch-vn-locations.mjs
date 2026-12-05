@@ -1,3 +1,7 @@
+// ĐÃ THAY THẾ bởi scripts/build-vn-admin-data.mjs (sinh vn-locations.json + vn-admin-mapping.json từ bảng chính thức
+// của Cục Thống kê). KHÔNG chạy script này nữa: nó ghi đè vn-locations.json bằng dữ liệu open-api v1 cũ hơn, làm lệch mã
+// với bảng đối chiếu địa chỉ mới. Giữ lại để tham khảo lịch sử.
+//
 // Tải dữ liệu địa chính 63 tỉnh/thành TRƯỚC sáp nhập 07/2025 (tỉnh -> quận/huyện -> phường/xã)
 // từ https://provinces.open-api.vn/api/v1/ và lưu thành src/main/resources/locations/vn-locations.json.
 //

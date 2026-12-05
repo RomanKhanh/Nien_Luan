@@ -77,16 +77,19 @@ export default function CheckoutPage() {
 
   // thông báo khi server báo phí ship đã đổi (409): khách xem phí mới rồi bấm đặt hàng lần nữa để xác nhận
   const [feeNotice, setFeeNotice] = useState<string | null>(null)
+  const [newWardCode, setNewWardCode] = useState<number | undefined>(undefined)
 
   const placeOrder = useMutation({
     mutationFn: ({
       values,
       expectedShippingFee,
+      newWardCode: selectedNewWardCode,
       shippingVoucherId,
       discountVoucherId,
     }: {
       values: FormValues
       expectedShippingFee?: number
+      newWardCode?: number
       shippingVoucherId?: number
       discountVoucherId?: number
     }) =>
@@ -97,6 +100,7 @@ export default function CheckoutPage() {
         provinceCode: Number(values.provinceCode),
         districtCode: Number(values.districtCode),
         wardCode: codeOrNull(values.wardCode),
+        ...(selectedNewWardCode !== undefined ? { newWardCode: selectedNewWardCode } : {}),
         addressDetail: values.addressDetail,
         paymentMethod,
         shippingVoucherId,
@@ -151,12 +155,19 @@ export default function CheckoutPage() {
     }
   }
 
-  // phí vận chuyển của giỏ hiện tại tới tỉnh đã chọn; giỏ đổi (số lượng) thì báo giá lại
+  // phí vận chuyển của giỏ hiện tại tới địa chỉ đã chọn; đổi địa chỉ hoặc giỏ (số lượng) thì báo giá lại
   const provinceCode = Number(addressValue.provinceCode) || 0
+  const districtCode = Number(addressValue.districtCode) || 0
+  const wardCode = addressValue.wardRequired ? Number(addressValue.wardCode) || 0 : 0
   const cartSignature = cart.data?.items.map((i) => `${i.productId}x${i.quantity}`).join(',') ?? ''
   const quote = useQuery({
-    queryKey: ['shipping-quote', provinceCode, cartSignature],
-    queryFn: () => shippingApi.quote(provinceCode),
+    queryKey: ['shipping-quote', provinceCode, districtCode, wardCode, cartSignature],
+    queryFn: () =>
+      shippingApi.quote({
+        provinceCode,
+        ...(districtCode > 0 ? { districtCode } : {}),
+        ...(wardCode > 0 ? { wardCode } : {}),
+      }),
     enabled: provinceCode > 0 && cartSignature !== '',
   })
 
@@ -182,7 +193,7 @@ export default function CheckoutPage() {
   }
   const shippingVoucher = pickVoucher(voucherIds.shippingVoucherId)
   const discountVoucher = pickVoucher(voucherIds.discountVoucherId)
-  const fee = provinceCode > 0 ? quote.data?.totalFee : undefined
+  const fee = provinceCode > 0 && !quote.isFetching ? quote.data?.totalFee : undefined
 
   return (
     <>
@@ -194,10 +205,11 @@ export default function CheckoutPage() {
           noValidate
           onSubmit={form.handleSubmit((values) => {
             setFeeNotice(null)
-            // gửi phí khách đang thấy; server tự tính lại, lệch thì trả 409 kèm phí mới
+            // gửi phí khách đang thấy; đang tải lại báo giá thì không gửi phí cũ
             placeOrder.mutate({
               values,
-              expectedShippingFee: provinceCode > 0 ? quote.data?.totalFee : undefined,
+              expectedShippingFee: fee,
+              newWardCode,
               shippingVoucherId: shippingVoucher?.id,
               discountVoucherId: discountVoucher?.id,
             })
@@ -231,6 +243,8 @@ export default function CheckoutPage() {
                   idPrefix="checkout"
                   value={addressValue}
                   onChange={changeAddress}
+                  allowNewWardSelect
+                  onNewWardChange={setNewWardCode}
                   errors={{
                     provinceCode: errors.provinceCode?.message,
                     districtCode: errors.districtCode?.message,
@@ -372,6 +386,8 @@ export default function CheckoutPage() {
               block
               className="mt-4"
               loading={placeOrder.isPending || payWithMomo.isPending}
+              // đang báo giá lại thì chưa cho đặt: tránh gửi đơn không kèm phí khách đã thấy (bỏ qua kiểm tra 409)
+              disabled={provinceCode > 0 && quote.isFetching}
             >
               {paymentMethod === 'MOMO' ? 'Đặt hàng & thanh toán MoMo' : 'Đặt hàng'}
             </Button>
@@ -385,7 +401,7 @@ export default function CheckoutPage() {
   )
 }
 
-// Tạm tính / Phí vận chuyển / Tổng thanh toán, theo báo giá của tỉnh đã chọn
+// Tạm tính / Phí vận chuyển / Tổng thanh toán, theo báo giá của địa chỉ đã chọn
 function CheckoutMoney({
   subtotal,
   provinceChosen,
@@ -396,14 +412,14 @@ function CheckoutMoney({
 }: {
   subtotal: number
   provinceChosen: boolean
-  quote: { data?: ShippingQuote; isError: boolean }
+  quote: { data?: ShippingQuote; isError: boolean; isFetching: boolean }
   // đã chọn voucher freeship (giảm đúng phí ship khi đã báo giá)
   freeship: boolean
   // tiền giảm của voucher giảm giá
   discountAmount: number
   className?: string
 }) {
-  const fee = provinceChosen ? quote.data?.totalFee : undefined
+  const fee = provinceChosen && !quote.isFetching ? quote.data?.totalFee : undefined
   const shippingValue = !provinceChosen ? (
     <span className="text-ink-muted">Chọn địa chỉ để tính</span>
   ) : quote.isError ? (
@@ -419,6 +435,8 @@ function CheckoutMoney({
       <MoneySummary
         subtotal={subtotal}
         shippingValue={shippingValue}
+        shippingLaneLabel={fee !== undefined ? quote.data?.laneLabel : undefined}
+        islandSurcharge={fee !== undefined ? quote.data?.islandSurcharge : 0}
         shippingDiscount={shippingDiscount}
         discountAmount={discountAmount}
         total={subtotal + (fee ?? 0) - shippingDiscount - discountAmount}

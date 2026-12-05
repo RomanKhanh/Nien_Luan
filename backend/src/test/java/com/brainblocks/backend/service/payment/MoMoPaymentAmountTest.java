@@ -33,6 +33,12 @@ import static org.mockito.Mockito.when;
  * đã thanh toán khi MoMo báo đúng số đó. Unit test thuần, không gọi MoMo thật.
  */
 class MoMoPaymentAmountTest {
+    private com.brainblocks.backend.service.order.OrderStatusRecorder statusRecorder() {
+        var repository = mock(com.brainblocks.backend.repository.OrderStatusHistoryRepository.class);
+        when(repository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        return new com.brainblocks.backend.service.order.OrderStatusRecorder(repository);
+    }
+
 
     // đơn 100.000 tiền hàng + 26.000 phí ship
     private static Order order() {
@@ -86,7 +92,7 @@ class MoMoPaymentAmountTest {
         when(orders.findForUpdateById(5L)).thenReturn(Optional.of(order));
         PaymentRepository payments = mock(PaymentRepository.class);
         when(payments.findByOrderId(5L)).thenReturn(Optional.of(payment));
-        PaymentService service = new PaymentService(payments, orders, mock(OrderAccessGuard.class), gateway,
+        PaymentService service = new PaymentService(statusRecorder(), payments, orders, mock(OrderAccessGuard.class), gateway,
                 mock(NotificationService.class), new UnpaidOrderPolicy(24));
 
         // MoMo báo đã thu 100.000 (thiếu phí ship): không ghi nhận
@@ -119,7 +125,7 @@ class MoMoPaymentAmountTest {
         PaymentRepository payments = mock(PaymentRepository.class);
         when(payments.findByOrderId(5L)).thenReturn(Optional.of(payment));
         NotificationService notifications = mock(NotificationService.class);
-        PaymentService service = new PaymentService(payments, orders, mock(OrderAccessGuard.class), gateway,
+        PaymentService service = new PaymentService(statusRecorder(), payments, orders, mock(OrderAccessGuard.class), gateway,
                 notifications, new UnpaidOrderPolicy(24));
 
         // khách trả qua link MoMo mở trước khi hủy: tiền đã bị trừ nên ghi nhận, nhưng đơn vẫn hủy và admin được báo hoàn tiền

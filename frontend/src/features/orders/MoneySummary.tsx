@@ -6,6 +6,8 @@ import { formatPrice } from '@/lib/format'
 export function MoneySummary({
   subtotal,
   shippingValue,
+  shippingLaneLabel,
+  islandSurcharge = 0,
   shippingDiscount = 0,
   discountAmount = 0,
   total,
@@ -14,6 +16,10 @@ export function MoneySummary({
 }: {
   subtotal: number
   shippingValue: ReactNode
+  // mức tuyến vận chuyển: Nội tỉnh / Nội miền / Cận miền / Liên miền
+  shippingLaneLabel?: string | null
+  // phụ phí hải đảo (nếu có)
+  islandSurcharge?: number
   // voucher freeship
   shippingDiscount?: number
   // voucher giảm giá
@@ -31,9 +37,17 @@ export function MoneySummary({
           <dd className="tabular-nums">{formatPrice(subtotal)}</dd>
         </div>
         <div className="flex justify-between gap-3">
-          <dt className="text-ink-2">Phí vận chuyển</dt>
+          <dt className="text-ink-2">
+            {shippingLaneLabel ? `Phí vận chuyển · ${shippingLaneLabel}` : 'Phí vận chuyển'}
+          </dt>
           <dd className="text-right tabular-nums">{shippingValue}</dd>
         </div>
+        {islandSurcharge > 0 && (
+          <div className="flex justify-between gap-3 text-[13px] text-ink-muted">
+            <dt>Phụ phí hải đảo</dt>
+            <dd className="tabular-nums">{formatPrice(islandSurcharge)}</dd>
+          </div>
+        )}
         {shippingDiscount > 0 && (
           <div className="flex justify-between gap-3 text-success">
             <dt>Voucher miễn phí vận chuyển</dt>
@@ -63,6 +77,8 @@ export function OrderMoneySummary({ order, className }: { order: Order; classNam
       className={className}
       subtotal={order.subtotal}
       shippingValue={formatPrice(order.shippingFee)}
+      shippingLaneLabel={order.shippingLaneLabel}
+      islandSurcharge={order.islandSurcharge}
       shippingDiscount={order.shippingDiscount}
       discountAmount={order.discountAmount}
       total={order.totalAmount}

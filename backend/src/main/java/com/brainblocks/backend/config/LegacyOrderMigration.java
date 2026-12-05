@@ -39,6 +39,10 @@ public class LegacyOrderMigration implements CommandLineRunner {
             jdbcTemplate.execute("ALTER TABLE " + TABLE + " ALTER COLUMN " + LEGACY_ADDRESS_COLUMN + " DROP NOT NULL");
             log.info("Dropped NOT NULL on {}.{} (legacy free-text address)", TABLE, LEGACY_ADDRESS_COLUMN);
         }
+        // Đơn cũ không có mốc giao: dùng thời điểm tạo, không dựng lịch sử giả.
+        jdbcTemplate.update("UPDATE " + TABLE + " SET delivered_at = created_at WHERE status = 'DELIVERED' AND delivered_at IS NULL");
+        jdbcTemplate.update("UPDATE " + TABLE + " SET cod_collected_at = delivered_at WHERE status = 'DELIVERED'"
+                + " AND payment_method = 'COD' AND cod_collected_at IS NULL");
         int filled = jdbcTemplate.update("UPDATE " + TABLE + " SET subtotal = total_amount WHERE subtotal IS NULL");
         jdbcTemplate.update("UPDATE " + TABLE + " SET shipping_fee = 0 WHERE shipping_fee IS NULL");
         if (filled > 0) {

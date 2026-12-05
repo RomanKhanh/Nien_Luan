@@ -1,6 +1,7 @@
 package com.brainblocks.backend.service.shipping;
 
 import com.brainblocks.backend.enums.Region;
+import com.brainblocks.backend.enums.ShippingLane;
 import com.brainblocks.backend.service.shipping.ShippingQuote.Content;
 import com.brainblocks.backend.service.shipping.ShippingQuote.Parcel;
 import org.springframework.stereotype.Component;
@@ -16,7 +17,7 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Tính phí vận chuyển một đơn hàng theo miền của tỉnh người nhận (Miền Nam / Miền Trung / Miền Bắc, xem Region).
+ * Tính phí vận chuyển theo tuyến giữa tỉnh kho gửi và tỉnh nhận, kèm phụ phí hải đảo.
  *
  * <ol>
  *   <li>Xếp kiện bằng First Fit Decreasing: bung từng món theo số lượng, sắp giảm dần theo khối lượng tính phí,
@@ -42,7 +43,7 @@ public class ShippingCalculator {
     }
 
     // zone: miền của tỉnh người nhận (LocationDirectory.Province.region())
-    public ShippingQuote quote(Region zone, List<ShippingItem> items) {
+    public ShippingQuote quote(Region zone, ShippingLane lane, boolean island, List<ShippingItem> items) {
         long actualGrams = 0;
         long volumeCm3 = 0;
         boolean bulky = false;
@@ -53,22 +54,24 @@ public class ShippingCalculator {
         }
         long volumetricGrams = Math.ceilDiv(volumeCm3 * GRAMS_PER_KG, props.volumetricDivisor());
 
-        List<Parcel> parcels = pack(items).stream().map(bin -> bin.toParcel(zone)).toList();
+        List<Parcel> parcels = pack(items).stream().map(bin -> bin.toParcel(lane)).toList();
         BigDecimal baseFee = parcels.stream().map(Parcel::baseFee).reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal bulkySurcharge = bulky ? roundUp(props.bulky().fee()) : BigDecimal.ZERO;
         List<String> warnings = oversizedWarnings(parcels, bulkySurcharge.signum() > 0);
 
-        return new ShippingQuote(zone, actualGrams, volumetricGrams, Math.max(actualGrams, volumetricGrams), parcels,
-                baseFee, bulkySurcharge, baseFee.add(bulkySurcharge), warnings);
+        BigDecimal islandSurcharge = island && !parcels.isEmpty() ? roundUp(props.island().fee()) : BigDecimal.ZERO;
+        return new ShippingQuote(zone, lane, islandSurcharge, actualGrams, volumetricGrams,
+                Math.max(actualGrams, volumetricGrams), parcels,
+                baseFee, bulkySurcharge, baseFee.add(bulkySurcharge).add(islandSurcharge), warnings);
     }
 
     // phí cơ bản của một kiện theo khối lượng tính phí (đơn vị gram x hệ số): bậc đầu + mỗi bậc thêm
-    BigDecimal baseFee(Region zone, long chargeableScaled) {
+    BigDecimal baseFee(ShippingLane lane, long chargeableScaled) {
         if (chargeableScaled <= 0) {
             return BigDecimal.ZERO;
         }
         long steps = Math.ceilDiv(chargeableScaled, (long) props.weightStepGrams() * props.volumetricDivisor());
-        ShippingProperties.ZoneRate rate = props.zones().of(zone);
+        ShippingProperties.ZoneRate rate = props.lanes().of(lane);
         return roundUp(rate.firstStepFee().add(rate.additionalStepFee().multiply(BigDecimal.valueOf(steps - 1))));
     }
 
@@ -166,12 +169,12 @@ public class ShippingCalculator {
                     (a, b) -> new Content(a.productId(), a.name(), a.quantity() + 1));
         }
 
-        Parcel toParcel(Region zone) {
+        Parcel toParcel(ShippingLane lane) {
             long scaled = chargeableScaled(actualGrams, volumeCm3);
             long volumetricGrams = Math.ceilDiv(volumeCm3 * GRAMS_PER_KG, props.volumetricDivisor());
             boolean oversized = units == 1 && scaled > (long) props.parcelMaxGrams() * props.volumetricDivisor();
             return new Parcel(List.copyOf(contents.values()), actualGrams, volumeCm3, volumetricGrams,
-                    Math.ceilDiv(scaled, props.volumetricDivisor()), oversized, baseFee(zone, scaled));
+                    Math.ceilDiv(scaled, props.volumetricDivisor()), oversized, baseFee(lane, scaled));
         }
 
         private long chargeableScaled(long grams, long volume) {

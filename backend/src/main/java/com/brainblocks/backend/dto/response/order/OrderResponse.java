@@ -1,6 +1,7 @@
 package com.brainblocks.backend.dto.response.order;
 
 import com.brainblocks.backend.dto.response.location.AddressResponse;
+import com.brainblocks.backend.dto.response.location.NewAddressResponse;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -23,4 +24,9 @@ public record OrderResponse(Long id, String orderCode, String receiverName, Stri
                             String shippingZoneLabel, Integer parcelCount, BigDecimal shippingDiscount,
                             BigDecimal discountAmount, BigDecimal totalAmount, String status,
                             String paymentMethod, boolean cancelledByCustomer, LocalDateTime paymentDeadline,
-                            List<OrderItemResponse> items, LocalDateTime createdAt) {}
+                            List<OrderItemResponse> items, LocalDateTime createdAt,
+                            LocalDateTime deliveredAt, LocalDateTime codCollectedAt,
+                            LocalDateTime returnRequestDeadline,
+                            List<OrderStatusHistoryResponse> statusHistory,
+                            NewAddressResponse newAddress, boolean newAddressPending,
+                            String shippingLane, String shippingLaneLabel, BigDecimal islandSurcharge) {}

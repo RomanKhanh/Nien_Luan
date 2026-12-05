@@ -141,7 +141,7 @@ public class GlobalExceptionHandler {
             ShippingFeeChangedException ex) {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(ApiResponse.error(ex.getMessage(),
                 new ShippingFeeChangedResponse(ex.getShippingFee(), ex.getSubtotal(),
-                        ex.getSubtotal().add(ex.getShippingFee()))));
+                        ex.getTotalAmount())));
     }
 
     // Lưới an toàn khi DB chặn ràng buộc (vd 2 request đăng ký cùng email chạy song song).

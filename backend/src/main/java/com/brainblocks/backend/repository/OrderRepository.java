@@ -81,7 +81,7 @@ public interface OrderRepository extends JpaRepository<Order, Long> {
             select o.createdAt as createdAt,
                    coalesce(o.subtotal, o.totalAmount) - coalesce(o.discountAmount, 0) as subtotal
             from Order o
-            where o.createdAt >= :from and o.status <> :excluded
+            where o.createdAt >= :from and o.status <> :excluded and o.status <> com.brainblocks.backend.enums.OrderStatus.DELIVERY_FAILED
             """)
     List<OrderAmount> findAmountsSince(@Param("from") LocalDateTime from, @Param("excluded") OrderStatus excluded);
 

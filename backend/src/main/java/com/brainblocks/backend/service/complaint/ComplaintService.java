@@ -29,6 +29,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDateTime;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashSet;
@@ -65,6 +66,7 @@ public class ComplaintService {
     private final OrderAccessGuard orderAccessGuard;
     private final CurrentUserProvider currentUserProvider;
     private final NotificationService notificationService;
+    private final ComplaintRequestWindow requestWindow;
     private final ReturnPolicy returnPolicy;
     private final EvidenceRetention evidenceRetention;
 
@@ -86,6 +88,11 @@ public class ComplaintService {
         if (!ALLOWED_ORDER_STATUSES.get(request.type()).contains(order.getStatus())) {
             throw new IllegalArgumentException("Cannot send a " + request.type()
                     + " request for an order that is " + order.getStatus());
+        }
+
+        // đổi / trả / khiếu nại chất lượng chỉ trong N ngày kể từ lúc nhận hàng (ComplaintRequestWindow)
+        if (EnumSet.of(ComplaintType.RETURN, ComplaintType.EXCHANGE, ComplaintType.QUALITY).contains(request.type())) {
+            requestWindow.validate(order, LocalDateTime.now());
         }
 
         // kiểm tra hết file trước khi ghi gì xuống đĩa / DB

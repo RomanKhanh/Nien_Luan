@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { Address } from '@/api/types'
+import type { Address, NewAddressCandidate, NewAddressLookup } from '@/api/types'
 
 // Giá trị của bộ chọn địa chỉ 3 cấp trong form (chuỗi để gắn thẳng vào react-hook-form).
 // wardRequired = huyện đang chọn có cấp xã (huyện đảo thì không có, không bắt chọn phường/xã).
@@ -55,4 +55,21 @@ export function addressIssues(v: AddressValue, optional = false): AddressIssue[]
 // mã số gửi lên backend; chuỗi rỗng = null
 export function codeOrNull(value: string): number | null {
   return value ? Number(value) : null
+}
+
+// đủ quận/huyện + phường/xã (hoặc huyện đảo không có cấp xã) để tra cứu địa giới mới 07/2025
+export function newAddressQueryParams(
+  v: Pick<AddressValue, 'districtCode' | 'wardCode' | 'wardRequired'>,
+): { districtCode: number; wardCode?: number } | null {
+  const districtCode = Number(v.districtCode) || 0
+  if (districtCode <= 0) return null
+  if (!v.wardRequired) return { districtCode }
+  const wardCode = Number(v.wardCode) || 0
+  if (wardCode <= 0) return null
+  return { districtCode, wardCode }
+}
+
+export function defaultNewCandidate(lookup: NewAddressLookup | undefined): NewAddressCandidate | undefined {
+  if (!lookup || lookup.candidates.length === 0) return undefined
+  return lookup.candidates.find((c) => c.isDefault) ?? lookup.candidates[0]
 }
