@@ -5,6 +5,7 @@ import com.brainblocks.backend.entity.Payment;
 import com.brainblocks.backend.enums.OrderStatus;
 import com.brainblocks.backend.enums.PaymentMethod;
 import com.brainblocks.backend.enums.PaymentStatus;
+import com.brainblocks.backend.exception.ResourceNotFoundException;
 import com.brainblocks.backend.repository.OrderRepository;
 import com.brainblocks.backend.repository.PaymentRepository;
 import com.brainblocks.backend.service.notification.NotificationService;
@@ -18,6 +19,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionOperations;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -51,7 +53,9 @@ class PaymentServiceUnitTest {
         access = mock(OrderAccessGuard.class);
         gateway = mock(MoMoGateway.class);
         notifications = mock(NotificationService.class);
-        service = new PaymentService(new com.brainblocks.backend.service.order.OrderStatusRecorder(historyRepository()), payments, orders, access, gateway, notifications, new UnpaidOrderPolicy(24));
+        service = new PaymentService(new com.brainblocks.backend.service.order.OrderStatusRecorder(historyRepository()),
+                payments, orders, access, gateway, notifications, new UnpaidOrderPolicy(24),
+                TransactionOperations.withoutTransaction());
         order = Order.builder().id(41L).orderCode("BB-ORDERS-UNIT")
                 .subtotal(new BigDecimal("100000.00")).shippingFee(new BigDecimal("26000.00"))
                 .totalAmount(new BigDecimal("126000.00")).paymentMethod(PaymentMethod.MOMO)
@@ -86,7 +90,22 @@ class PaymentServiceUnitTest {
         assertThat(captured.getValue().getOrder()).isSameAs(order);
         assertThat(captured.getValue().getAmount()).isEqualByComparingTo("126000");
         assertThat(captured.getValue().getStatus()).isEqualTo(PaymentStatus.PENDING);
-        verify(gateway).createPaymentUrl(eq(order), startsWith("41-"), eq("127.0.0.1"));
+        assertThat(captured.getValue().getTxnRef()).startsWith("41-");
+        verify(gateway).createPaymentUrl(eq(order), eq(captured.getValue().getTxnRef()), eq("127.0.0.1"));
+    }
+
+    @Test
+    void recreatingLinkReplacesPreviousReferenceAndResetsFailedStatus() {
+        when(access.getOwnedOrder(41L)).thenReturn(order);
+        when(payments.findByOrderId(41L)).thenReturn(Optional.of(payment));
+        payment.setTxnRef("41-123");
+        payment.setStatus(PaymentStatus.FAILED);
+
+        service.createPaymentUrl(41L, "127.0.0.1");
+
+        assertThat(payment.getStatus()).isEqualTo(PaymentStatus.PENDING);
+        assertThat(payment.getTxnRef()).startsWith("41-").isNotEqualTo("41-123");
+        verify(gateway).createPaymentUrl(order, payment.getTxnRef(), "127.0.0.1");
     }
 
     @ParameterizedTest
@@ -194,6 +213,114 @@ class PaymentServiceUnitTest {
         assertThat(service.handleCallback(PaymentMethod.MOMO, Map.of())).isTrue();
         verify(notifications, times(1)).notifyAdmins(any(), anyString(), contains("txn-41"), eq("/admin/orders"));
         verify(notifications, times(1)).notify(any(), any(), anyString(), anyString(), eq("/orders/41"));
+    }
+
+    private void syncSetup() {
+        when(access.getOwnedOrder(41L)).thenReturn(order);
+        when(orders.findForUpdateById(41L)).thenReturn(Optional.of(order));
+        when(payments.findByOrderId(41L)).thenReturn(Optional.of(payment));
+        payment.setTxnRef("41-123");
+    }
+
+    private void querySucceedsWithAmount(String amount) {
+        var result = Map.of("orderId", "41-123", "resultCode", "0", "amount", amount, "transId", "123456");
+        when(gateway.queryTransaction("41-123")).thenReturn(result);
+        when(gateway.isSuccess(result)).thenReturn(true);
+        when(gateway.extractAmount(result)).thenReturn(amount);
+        when(gateway.extractTransactionId(result)).thenReturn("123456");
+    }
+
+    @Test
+    void syncConfirmsOrderAndRepeatedSyncOrIpnDoesNotRecordAgain() {
+        syncSetup();
+        querySucceedsWithAmount("126000");
+
+        var confirmed = service.syncMomoStatus(41L);
+        assertThat(confirmed.status()).isEqualTo("SUCCESS");
+        assertThat(confirmed.transactionId()).isEqualTo("123456");
+        assertThat(confirmed.paidAt()).isNotNull();
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.CONFIRMED);
+        assertThat(service.syncMomoStatus(41L)).isEqualTo(confirmed);
+
+        Map<String, String> ipn = Map.of("orderId", "41-123", "signature", "signed");
+        when(gateway.verifySignature(ipn)).thenReturn(true);
+        when(gateway.extractTxnRef(ipn)).thenReturn("41-123");
+        assertThat(service.handleCallback(PaymentMethod.MOMO, ipn)).isTrue();
+        assertThat(service.getStatus(41L)).isEqualTo(confirmed);
+        assertThat(order.getStatusHistory()).hasSize(1);
+        verify(gateway, times(1)).queryTransaction("41-123");
+        verify(gateway, times(1)).verifySignature(anyMap());
+    }
+
+    @Test
+    void syncWithWrongAmountLeavesOrderAndPaymentPending() {
+        syncSetup();
+        querySucceedsWithAmount("100000");
+
+        assertThat(service.syncMomoStatus(41L).status()).isEqualTo("PENDING");
+        assertThat(payment.getPaidAt()).isNull();
+        assertThat(payment.getTransactionId()).isNull();
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.PENDING);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1000", "7000", "7002", "9000"})
+    void pendingQueryResultKeepsPaymentPending(String resultCode) {
+        syncSetup();
+        when(gateway.queryTransaction("41-123")).thenReturn(Map.of("resultCode", resultCode));
+
+        assertThat(service.syncMomoStatus(41L).status()).isEqualTo("PENDING");
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.PENDING);
+        assertThat(payment.getPaidAt()).isNull();
+    }
+
+    @Test
+    void finalQueryFailureMarksPaymentFailedAndStopsFurtherQueries() {
+        syncSetup();
+        when(gateway.queryTransaction("41-123")).thenReturn(Map.of("resultCode", "1006"));
+
+        assertThat(service.syncMomoStatus(41L).status()).isEqualTo("FAILED");
+        assertThat(service.syncMomoStatus(41L).status()).isEqualTo("FAILED");
+        assertThat(order.getStatus()).isEqualTo(OrderStatus.PENDING);
+        verify(gateway, times(1)).queryTransaction("41-123");
+    }
+
+    @Test
+    void queryForOldLinkDoesNotFailNewLink() {
+        syncSetup();
+        when(gateway.queryTransaction("41-123")).thenAnswer(invocation -> {
+            payment.setTxnRef("41-456");
+            return Map.of("resultCode", "1006");
+        });
+
+        assertThat(service.syncMomoStatus(41L).status()).isEqualTo("PENDING");
+        assertThat(payment.getTxnRef()).isEqualTo("41-456");
+    }
+
+    @Test
+    void syncOfLegacyPaymentWithoutReferenceKeepsCurrentStatus() {
+        syncSetup();
+        payment.setTxnRef(null);
+
+        assertThat(service.syncMomoStatus(41L).status()).isEqualTo("PENDING");
+        verifyNoInteractions(gateway);
+    }
+
+    @Test
+    void syncRejectsOrdersOwnedByAnotherCustomerBeforeQuerying() {
+        when(access.getOwnedOrder(41L)).thenThrow(new ResourceNotFoundException("Order not found"));
+
+        assertThatThrownBy(() -> service.syncMomoStatus(41L)).isInstanceOf(ResourceNotFoundException.class);
+        verifyNoInteractions(gateway, payments, orders);
+    }
+
+    @Test
+    void syncRejectsCodOrdersBeforeQuerying() {
+        when(access.getOwnedOrder(41L)).thenReturn(order);
+        order.setPaymentMethod(PaymentMethod.COD);
+
+        assertThatIllegalArgumentException().isThrownBy(() -> service.syncMomoStatus(41L));
+        verifyNoInteractions(gateway, payments, orders);
     }
 
     @Test

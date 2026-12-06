@@ -36,6 +36,10 @@ public class Payment {
     @Column(length = 100)
     private String transactionId;
 
+    // mã đơn gửi MoMo khi tạo link gần nhất, có thể null với giao dịch cũ
+    @Column(length = 100)
+    private String txnRef;
+
     @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal amount;
 

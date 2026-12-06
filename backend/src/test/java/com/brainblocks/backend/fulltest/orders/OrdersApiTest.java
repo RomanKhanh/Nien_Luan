@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.HttpMethod;
@@ -352,6 +353,39 @@ class OrdersApiTest {
         assertThat(stock()).isEqualTo(9);
         expect(call("POST", "/api/payments/" + id + "/create-url", buyer, null), 400);
         verify(gateway, times(1)).createPaymentUrl(any(), anyString(), anyString());
+    }
+
+    @Test
+    void momoSyncOnlyLetsOrderOwnerConfirmPaymentWithoutIpn() throws Exception {
+        long id = place(buyer, "MOMO");
+        String paymentPath = "/api/payments/" + id;
+        String syncPath = paymentPath + "/momo-sync";
+        when(gateway.createPaymentUrl(any(), anyString(), anyString())).thenReturn("https://example.invalid/pay");
+        ok("POST", paymentPath + "/create-url", buyer, null, 200);
+        var reference = ArgumentCaptor.forClass(String.class);
+        verify(gateway).createPaymentUrl(any(), reference.capture(), anyString());
+
+        expect(call("POST", syncPath, admin, null), 403);
+        expect(call("POST", syncPath, customer(), null), 404);
+        verify(gateway, never()).queryTransaction(anyString());
+
+        String amount = detail(buyer, id).path("totalAmount").asString();
+        Map<String, String> result = Map.of("orderId", reference.getValue(), "resultCode", "0",
+                "amount", amount, "transId", "orders-query-txn");
+        when(gateway.queryTransaction(reference.getValue())).thenReturn(result);
+        when(gateway.isSuccess(result)).thenReturn(true);
+        when(gateway.extractAmount(result)).thenReturn(amount);
+        when(gateway.extractTransactionId(result)).thenReturn("orders-query-txn");
+
+        JsonNode synced = ok("POST", syncPath, buyer, null, 200);
+        assertThat(synced.path("status").asString()).isEqualTo("SUCCESS");
+        assertThat(synced.path("transactionId").asString()).isEqualTo("orders-query-txn");
+        JsonNode saved = payment(id);
+        assertThat(saved.path("transactionId").asString()).isEqualTo("orders-query-txn");
+        assertThat(detail(buyer, id).path("status").asString()).isEqualTo("CONFIRMED");
+        assertThat(ok("POST", syncPath, buyer, null, 200)).isEqualTo(saved);
+        verify(gateway, times(1)).queryTransaction(reference.getValue());
+        verify(gateway, never()).verifySignature(anyMap());
     }
 
     @ParameterizedTest

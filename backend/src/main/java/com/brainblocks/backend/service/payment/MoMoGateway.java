@@ -2,23 +2,30 @@ package com.brainblocks.backend.service.payment;
 
 import com.brainblocks.backend.entity.Order;
 import com.brainblocks.backend.exception.PaymentGatewayException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
+import java.io.IOException;
 import java.math.RoundingMode;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 
 @Component
 public class MoMoGateway implements PaymentGateway {
+
+    private static final Set<String> QUERY_ERROR_CODES = Set.of("10", "11", "12", "13", "45", "47");
 
     private final HttpClient httpClient = HttpClient.newHttpClient();
     private final ObjectMapper objectMapper = new ObjectMapper();
@@ -45,13 +52,7 @@ public class MoMoGateway implements PaymentGateway {
     public String createPaymentUrl(Order order, String txnRef, String clientIp) {
         Map<String, Object> body = buildCreateRequest(order, txnRef);
         try {
-            HttpRequest httpRequest = HttpRequest.newBuilder()
-                    .uri(URI.create(endpoint))
-                    .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
-                    .build();
-            HttpResponse<String> response = httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofString());
-
+            HttpResponse<String> response = postJson(HttpRequest.newBuilder(URI.create(endpoint)), body);
             Map<?, ?> result = objectMapper.readValue(response.body(), Map.class);
             if (!"0".equals(String.valueOf(result.get("resultCode")))) {
                 throw new PaymentGatewayException("MoMo rejected the payment request: " + result.get("message"));
@@ -62,6 +63,59 @@ public class MoMoGateway implements PaymentGateway {
         } catch (Exception e) {
             throw new PaymentGatewayException("Cannot reach MoMo payment gateway", e);
         }
+    }
+
+    public Map<String, String> queryTransaction(String txnRef) {
+        try {
+            URI uri = URI.create(endpoint).resolve("/v2/gateway/api/query");
+            if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null) {
+                throw new PaymentGatewayException("MoMo query endpoint must use HTTPS");
+            }
+            Map<String, Object> body = buildQueryRequest(txnRef, UUID.randomUUID().toString());
+            HttpResponse<String> response = postJson(HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(30)), body);
+            if (response.statusCode() / 100 != 2) {
+                throw new PaymentGatewayException("MoMo query returned HTTP " + response.statusCode());
+            }
+
+            // phản hồi query qua HTTPS không có chữ ký, đối chiếu mã đơn trước khi ghi nhận
+            JsonNode result = objectMapper.readTree(response.body());
+            if (result == null || !result.isObject()) {
+                throw new PaymentGatewayException("Invalid MoMo query response");
+            }
+            String resultCode = result.path("resultCode").asText();
+            if (QUERY_ERROR_CODES.contains(resultCode)) {
+                throw new PaymentGatewayException("MoMo rejected the query: " + resultCode);
+            }
+            String transactionId = result.path("transId").asText("");
+            if (!txnRef.equals(result.path("orderId").asText()) || !resultCode.matches("[0-9]+")
+                    || ("0".equals(resultCode) && transactionId.isBlank())) {
+                throw new PaymentGatewayException("Invalid MoMo query response");
+            }
+            return Map.of("orderId", txnRef, "resultCode", resultCode,
+                    "amount", result.path("amount").asText(""), "transId", transactionId);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new PaymentGatewayException("MoMo query interrupted", e);
+        } catch (IOException | IllegalArgumentException e) {
+            throw new PaymentGatewayException("Cannot query MoMo transaction", e);
+        }
+    }
+
+    Map<String, Object> buildQueryRequest(String txnRef, String requestId) {
+        String rawSignature = "accessKey=" + accessKey +
+                "&orderId=" + txnRef +
+                "&partnerCode=" + partnerCode +
+                "&requestId=" + requestId;
+        return Map.of("partnerCode", partnerCode, "requestId", requestId, "orderId", txnRef, "lang", "vi",
+                "signature", hmacSHA256(secretKey, rawSignature));
+    }
+
+    private HttpResponse<String> postJson(HttpRequest.Builder request, Map<String, Object> body)
+            throws IOException, InterruptedException {
+        HttpRequest httpRequest = request.header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body), StandardCharsets.UTF_8))
+                .build();
+        return httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofString());
     }
 
     // body gửi lên API tạo giao dịch của MoMo, đã ký

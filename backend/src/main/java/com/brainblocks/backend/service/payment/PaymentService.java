@@ -20,6 +20,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -38,6 +39,7 @@ public class PaymentService {
     private final MoMoGateway moMoGateway;
     private final NotificationService notificationService;
     private final UnpaidOrderPolicy unpaidOrderPolicy;
+    private final TransactionOperations transactions;
 
     private Map<PaymentMethod, PaymentGateway> gateways() {
         Map<PaymentMethod, PaymentGateway> map = new EnumMap<>(PaymentMethod.class);
@@ -55,6 +57,8 @@ public class PaymentService {
 
     @Transactional
     public CreatePaymentUrlResponse createPaymentUrl(Long orderId, String clientIp) {
+        // khóa trước khi đọc để các lần tạo link và ghi nhận thanh toán chạy lần lượt
+        orderRepository.findForUpdateById(orderId);
         Order order = orderAccessGuard.getOwnedOrder(orderId);
 
         if (order.getStatus() == OrderStatus.CANCELLED) {
@@ -74,16 +78,15 @@ public class PaymentService {
             throw new IllegalArgumentException("This order has already been paid");
         }
         if (payment == null) {
-            payment = Payment.builder()
-                    .order(order)
-                    .status(PaymentStatus.PENDING)
-                    .build();
+            payment = Payment.builder().order(order).build();
         }
+        String txnRef = order.getId() + "-" + System.currentTimeMillis();
+        payment.setTxnRef(txnRef);
+        payment.setStatus(PaymentStatus.PENDING);
         // số tiền thanh toán = tổng của đơn, đã gồm phí vận chuyển
         payment.setAmount(order.getTotalAmount());
         paymentRepository.save(payment);
 
-        String txnRef = order.getId() + "-" + System.currentTimeMillis();
         return new CreatePaymentUrlResponse(gateway.createPaymentUrl(order, txnRef, clientIp));
     }
 
@@ -95,27 +98,61 @@ public class PaymentService {
         }
 
         Long orderId = extractOrderId(gateway.extractTxnRef(params));
-        // khóa đơn như OrderService.cancelOrder / AdminOrderService.updateStatus: IPN và thao tác hủy chạy lần lượt,
-        // IPN tới trước thì đơn đã sang Đã xác nhận và khách không tự hủy được nữa
+        return applyPaymentResult(orderId, gateway, params, null).accepted();
+    }
+
+    public PaymentResponse syncMomoStatus(Long orderId) {
+        Payment payment = transactions.execute(status -> {
+            Order order = orderAccessGuard.getOwnedOrder(orderId);
+            if (order.getPaymentMethod() != PaymentMethod.MOMO) {
+                throw new IllegalArgumentException("This order is not set up for online payment (COD)");
+            }
+            return findPayment(orderId);
+        });
+        String txnRef = payment.getTxnRef();
+        if (payment.getStatus() != PaymentStatus.PENDING || txnRef == null) {
+            return paymentResponse(orderId, payment);
+        }
+
+        // không giữ khóa đơn khi chờ MoMo trả lời
+        Map<String, String> result = moMoGateway.queryTransaction(txnRef);
+        return transactions.execute(status -> {
+            Payment updated = applyPaymentResult(orderId, moMoGateway, result, txnRef).payment();
+            return paymentResponse(orderId, updated);
+        });
+    }
+
+    private AppliedResult applyPaymentResult(Long orderId, PaymentGateway gateway, Map<String, String> params,
+                                             String queriedTxnRef) {
+        // dùng cùng khóa với thao tác hủy đơn và tạo link
         Order order = orderRepository.findForUpdateById(orderId).orElse(null);
         Payment payment = order == null ? null : paymentRepository.findByOrderId(orderId).orElse(null);
-        if (order == null || payment == null) {
-            return false;
+        if (payment == null) {
+            return new AppliedResult(null, false);
         }
 
-        // idempotency: IPN có thể được gọi lại nhiều lần cho cùng 1 giao dịch
+        // IPN và query có thể trả về cho cùng một giao dịch
         if (payment.getStatus() == PaymentStatus.SUCCESS) {
-            return true;
+            return new AppliedResult(payment, true);
         }
 
+        if (queriedTxnRef != null && isMomoQueryPending(params.get("resultCode"))) {
+            return new AppliedResult(payment, true);
+        }
+
+        boolean success = gateway.isSuccess(params);
+        // link cũ có thể đã thu tiền, nhưng kết quả lỗi của nó không được ghi đè link mới
+        if (!success && queriedTxnRef != null && !queriedTxnRef.equals(payment.getTxnRef())) {
+            return new AppliedResult(payment, true);
+        }
         // cổng báo thành công nhưng số tiền khác tổng thanh toán của đơn (gồm phí ship): không ghi nhận đã trả
-        if (gateway.isSuccess(params) && !amountMatches(order, gateway.extractAmount(params))) {
-            log.warn("Payment amount mismatch for order {}: gateway {} vs order total {}", order.getOrderCode(),
-                    gateway.extractAmount(params), order.getTotalAmount());
-            return false;
-        }
-
-        if (gateway.isSuccess(params)) {
+        if (success) {
+            String paidAmount = gateway.extractAmount(params);
+            if (!amountMatches(order, paidAmount)) {
+                log.warn("Payment amount mismatch for order {}: gateway {} vs order total {}", order.getOrderCode(),
+                        paidAmount, order.getTotalAmount());
+                return new AppliedResult(payment, false);
+            }
             payment.setStatus(PaymentStatus.SUCCESS);
             payment.setTransactionId(gateway.extractTransactionId(params));
             payment.setPaidAt(LocalDateTime.now());
@@ -129,8 +166,17 @@ public class PaymentService {
         } else {
             payment.setStatus(PaymentStatus.FAILED);
         }
-        return true;
+        return new AppliedResult(payment, true);
     }
+
+    private boolean isMomoQueryPending(String resultCode) {
+        return switch (resultCode) {
+            case "1000", "7000", "7002", "9000" -> true;
+            default -> false;
+        };
+    }
+
+    private record AppliedResult(Payment payment, boolean accepted) {}
 
     private void notifyRefundNeeded(Order order, Payment payment) {
         String amount = OrderService.formatMoney(payment.getAmount());
@@ -152,8 +198,18 @@ public class PaymentService {
     @Transactional(readOnly = true)
     public PaymentResponse getStatus(Long orderId) {
         orderAccessGuard.getOwnedOrder(orderId); // chỉ để kiểm tra quyền sở hữu
-        Payment payment = paymentRepository.findByOrderId(orderId)
+        return paymentResponse(orderId, findPayment(orderId));
+    }
+
+    private Payment findPayment(Long orderId) {
+        return paymentRepository.findByOrderId(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException("No payment found for this order"));
+    }
+
+    private PaymentResponse paymentResponse(Long orderId, Payment payment) {
+        if (payment == null) {
+            throw new ResourceNotFoundException("No payment found for this order");
+        }
         return new PaymentResponse(orderId, payment.getStatus().name(), payment.getAmount(),
                 payment.getTransactionId(), payment.getPaidAt());
     }

@@ -1,8 +1,27 @@
-import { useMutation } from '@tanstack/react-query'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { ApiError } from '@/api/client'
 import { paymentApi } from '@/api/endpoints'
+import type { PaymentInfo } from '@/api/types'
 
 export const paymentKey = (orderId: number) => ['payment', orderId] as const
+
+export function useSyncMomoStatus() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: paymentApi.syncMomoStatus,
+    onSuccess: async (payment, orderId) => {
+      const queryKey = paymentKey(orderId)
+      await queryClient.cancelQueries({ queryKey })
+      queryClient.setQueryData<PaymentInfo>(queryKey, (previous) =>
+        previous?.status === 'SUCCESS' ? previous : payment,
+      )
+      if (payment.status === 'SUCCESS') {
+        void queryClient.invalidateQueries({ queryKey: ['order', orderId] })
+        void queryClient.invalidateQueries({ queryKey: ['orders'] })
+      }
+    },
+  })
+}
 
 // Lấy link thanh toán từ backend rồi chuyển trình duyệt sang trang MoMo.
 // Thành công thì trang hiện tại bị rời đi nên mutation giữ trạng thái "đang xử lý" tới lúc đó.

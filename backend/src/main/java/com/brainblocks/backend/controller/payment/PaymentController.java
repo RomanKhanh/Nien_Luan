@@ -52,6 +52,12 @@ public class PaymentController {
         return ResponseEntity.ok(ApiResponse.success(paymentService.getStatus(orderId)));
     }
 
+    @PostMapping("/{orderId}/momo-sync")
+    @PreAuthorize("hasRole('CUSTOMER')")
+    public ResponseEntity<ApiResponse<PaymentResponse>> syncMomoStatus(@PathVariable Long orderId) {
+        return ResponseEntity.ok(ApiResponse.success(paymentService.syncMomoStatus(orderId)));
+    }
+
     private String clientIp(HttpServletRequest request) {
         String forwarded = request.getHeader("X-Forwarded-For");
         return (forwarded != null && !forwarded.isBlank()) ? forwarded.split(",")[0].trim() : request.getRemoteAddr();

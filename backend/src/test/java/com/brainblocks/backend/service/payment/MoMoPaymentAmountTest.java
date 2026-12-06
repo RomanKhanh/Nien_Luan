@@ -13,6 +13,7 @@ import com.brainblocks.backend.service.order.OrderAccessGuard;
 import com.brainblocks.backend.service.order.UnpaidOrderPolicy;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.support.TransactionOperations;
 
 import java.math.BigDecimal;
 import java.util.Map;
@@ -70,6 +71,19 @@ class MoMoPaymentAmountTest {
     }
 
     @Test
+    void queryRequestSignsCanonicalFieldsInOrder() {
+        MoMoGateway gateway = new MoMoGateway();
+        ReflectionTestUtils.setField(gateway, "partnerCode", "MOMO");
+        ReflectionTestUtils.setField(gateway, "accessKey", "access");
+        ReflectionTestUtils.setField(gateway, "secretKey", "secret");
+
+        // HMAC của accessKey=access&orderId=5-123&partnerCode=MOMO&requestId=5-123-q456
+        assertThat(gateway.buildQueryRequest("5-123", "5-123-q456")).containsExactlyInAnyOrderEntriesOf(Map.of(
+                "partnerCode", "MOMO", "orderId", "5-123", "requestId", "5-123-q456", "lang", "vi",
+                "signature", "cc80e69f79c9474f7351653c59b21fe56804971bac90ada761dbefb7652d0369"));
+    }
+
+    @Test
     void amountMatchesOnlyTheOrderTotal() {
         assertThat(PaymentService.amountMatches(order(), "126000")).isTrue();
         assertThat(PaymentService.amountMatches(order(), "100000")).isFalse(); // chỉ tiền hàng, thiếu phí ship
@@ -93,7 +107,7 @@ class MoMoPaymentAmountTest {
         PaymentRepository payments = mock(PaymentRepository.class);
         when(payments.findByOrderId(5L)).thenReturn(Optional.of(payment));
         PaymentService service = new PaymentService(statusRecorder(), payments, orders, mock(OrderAccessGuard.class), gateway,
-                mock(NotificationService.class), new UnpaidOrderPolicy(24));
+                mock(NotificationService.class), new UnpaidOrderPolicy(24), TransactionOperations.withoutTransaction());
 
         // MoMo báo đã thu 100.000 (thiếu phí ship): không ghi nhận
         when(gateway.extractAmount(anyMap())).thenReturn("100000");
@@ -126,7 +140,7 @@ class MoMoPaymentAmountTest {
         when(payments.findByOrderId(5L)).thenReturn(Optional.of(payment));
         NotificationService notifications = mock(NotificationService.class);
         PaymentService service = new PaymentService(statusRecorder(), payments, orders, mock(OrderAccessGuard.class), gateway,
-                notifications, new UnpaidOrderPolicy(24));
+                notifications, new UnpaidOrderPolicy(24), TransactionOperations.withoutTransaction());
 
         // khách trả qua link MoMo mở trước khi hủy: tiền đã bị trừ nên ghi nhận, nhưng đơn vẫn hủy và admin được báo hoàn tiền
         assertThat(service.handleCallback(PaymentMethod.MOMO, Map.of())).isTrue();

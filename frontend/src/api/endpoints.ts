@@ -146,8 +146,8 @@ export const paymentApi = {
       throw e
     }
   },
-  // kiểm tra chữ ký các tham số MoMo gắn vào URL khi chuyển khách về. Endpoint này luôn trả HTTP 200,
-  // kết quả nằm ở cờ success. Chỉ để hiển thị: xác nhận thật do MoMo gọi IPN vào server.
+  syncMomoStatus: (orderId: number) => request<PaymentInfo>(http.post(`/payments/${orderId}/momo-sync`)),
+  // backend kiểm tra chữ ký và kết quả trên URL để hiển thị
   verifyMomoReturn: async (params: Record<string, string>): Promise<boolean> => {
     try {
       const res = await http.get('/payments/momo-return', { params })

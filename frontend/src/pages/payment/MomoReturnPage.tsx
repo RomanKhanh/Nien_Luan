@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router-dom'
 import { paymentApi } from '@/api/endpoints'
@@ -8,30 +8,31 @@ import { PageHero } from '@/components/layout/PageHero'
 import { Button, ButtonLink, Spinner } from '@/components/ui/Button'
 import { ErrorState } from '@/components/ui/States'
 import { useToast } from '@/components/ui/Toast'
-import { paymentKey, usePayWithMomo } from '@/features/payment/usePayWithMomo'
+import { paymentKey, usePayWithMomo, useSyncMomoStatus } from '@/features/payment/usePayWithMomo'
 
-// hỏi lại trạng thái mỗi 2 giây, quá thời gian này thì thôi chờ IPN
+// hỏi trạng thái mỗi 2 giây sau lần tra cứu đầu tiên
 const WAIT_MS = 20_000
 // mã MoMo trả về khi khách tự bấm huỷ trên trang thanh toán
 const USER_CANCELLED = '1006'
 
-// MoMo chuyển khách về đây sau khi thanh toán, kèm các tham số có chữ ký trên URL.
-// Tham số trên URL chỉ dùng để hiển thị; "đã thanh toán" thật là khi backend nhận IPN từ MoMo,
-// nên trang này hỏi lại GET /api/payments/{orderId} thay vì tin URL.
+// Dùng URL để hiển thị, trạng thái thanh toán lấy từ backend.
 export default function MomoReturnPage() {
   const [search] = useSearchParams()
   const { isCustomer } = useAuth()
   const queryClient = useQueryClient()
   const toast = useToast()
   const pay = usePayWithMomo()
+  const sync = useSyncMomoStatus()
+  const { mutateAsync: syncStatus } = sync
 
   const params = Object.fromEntries(search)
+  const returnKey = search.toString()
   // backend đặt mã giao dịch gửi MoMo là "<orderId>-<timestamp>"
   const orderId = Number(params.orderId?.split('-')[0])
   const hasParams = Boolean(params.signature) && Number.isInteger(orderId) && orderId > 0
 
   const verify = useQuery({
-    queryKey: ['momo-return', search.toString()],
+    queryKey: ['momo-return', returnKey],
     queryFn: () => paymentApi.verifyMomoReturn(params),
     enabled: hasParams,
     staleTime: Infinity,
@@ -39,21 +40,37 @@ export default function MomoReturnPage() {
   })
   const momoSaysPaid = verify.data === true
 
-  const [gaveUp, setGaveUp] = useState(false)
+  const startedFor = useRef<string | null>(null)
+  const [syncedFor, setSyncedFor] = useState<string | null>(null)
+  const [gaveUpFor, setGaveUpFor] = useState<string | null>(null)
+  const initialSyncDone = syncedFor === returnKey
+  const gaveUp = gaveUpFor === returnKey
+
   useEffect(() => {
-    if (!momoSaysPaid) return
-    const timer = window.setTimeout(() => setGaveUp(true), WAIT_MS)
+    if (!momoSaysPaid || !isCustomer || startedFor.current === returnKey) return
+    startedFor.current = returnKey
+    const startPolling = () => {
+      if (startedFor.current === returnKey) setSyncedFor(returnKey)
+    }
+    // vẫn hỏi trạng thái nếu tra cứu lỗi, vì IPN có thể đã tới
+    void syncStatus(orderId).then(startPolling, startPolling)
+  }, [isCustomer, momoSaysPaid, orderId, returnKey, syncStatus])
+
+  useEffect(() => {
+    if (!initialSyncDone) return
+    const timer = window.setTimeout(() => setGaveUpFor(returnKey), WAIT_MS)
     return () => window.clearTimeout(timer)
-  }, [momoSaysPaid])
+  }, [initialSyncDone, returnKey])
 
   const payment = useQuery({
     queryKey: paymentKey(orderId),
     queryFn: () => paymentApi.status(orderId),
-    enabled: hasParams && isCustomer && momoSaysPaid,
+    enabled: hasParams && isCustomer && momoSaysPaid && initialSyncDone,
+    staleTime: 0,
     refetchInterval: (q) => (q.state.data?.status !== 'SUCCESS' && !gaveUp ? 2000 : false),
   })
   const confirmed = payment.data?.status === 'SUCCESS'
-  const stillWaiting = momoSaysPaid && !confirmed && isCustomer && !gaveUp && !payment.isError
+  const stillWaiting = momoSaysPaid && !confirmed && isCustomer && !gaveUp && (!initialSyncDone || !payment.isError)
 
   // đã xác nhận: trang đơn hàng cần tải lại (đơn chuyển sang "Đã xác nhận")
   useEffect(() => {
@@ -109,7 +126,7 @@ export default function MomoReturnPage() {
       <Result
         tone="good"
         title="Thanh toán thành công!"
-        text="BrainBlocks đã nhận được thanh toán và xác nhận đơn hàng của bạn."
+        text="BrainBlocks đã ghi nhận khoản thanh toán của bạn."
         actions={
           <>
             <ButtonLink to={`/orders/${orderId}`}>Xem đơn hàng</ButtonLink>
@@ -137,10 +154,30 @@ export default function MomoReturnPage() {
         title="MoMo đã ghi nhận thanh toán"
         text={
           isCustomer
-            ? 'Hệ thống chưa nhận được xác nhận từ MoMo. Trạng thái sẽ tự cập nhật trong trang đơn hàng; nếu sau ít phút vẫn chưa đổi, hãy liên hệ hỗ trợ.'
+            ? 'Hệ thống chưa xác nhận giao dịch. Bạn có thể kiểm tra lại trạng thái với MoMo.'
             : 'Đăng nhập để xem trạng thái đơn hàng.'
         }
-        actions={isCustomer ? orderLink : <ButtonLink to="/login">Đăng nhập</ButtonLink>}
+        actions={
+          isCustomer ? (
+            <>
+              <Button
+                loading={sync.isPending}
+                onClick={() => sync.mutate(orderId, {
+                  onSuccess: (data) => {
+                    if (data.status === 'PENDING') toast.info('Giao dịch MoMo vẫn đang chờ xác nhận.')
+                    if (data.status === 'FAILED') toast.error('MoMo báo giao dịch không thành công.')
+                  },
+                  onError: (error) => toast.error(error.message),
+                })}
+              >
+                Kiểm tra lại
+              </Button>
+              {orderLink}
+            </>
+          ) : (
+            <ButtonLink to="/login">Đăng nhập</ButtonLink>
+          )
+        }
       />
     )
   }
