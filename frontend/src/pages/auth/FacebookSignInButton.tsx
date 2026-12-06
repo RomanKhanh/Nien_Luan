@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button } from '@/components/ui/Button'
 
 const APP_ID = import.meta.env.VITE_FACEBOOK_APP_ID?.trim() ?? ''
 const VERSION = import.meta.env.VITE_FACEBOOK_API_VERSION?.trim() || 'v24.0'
@@ -115,13 +114,35 @@ export function FacebookSignInButton({ onCredential, disabled = false }: {
     }
   }
   return (
-    <div className="mt-3">
-      <Button block variant="secondary" disabled={disabled || (!sdk && !error)} loading={busy}
-        onClick={!sdk && error ? () => { setError(''); setAttempt((value) => value + 1) } : login}>
-        <span aria-hidden className="text-xl font-bold text-[#1877F2]">f</span>
-        {busy ? (waitingForFacebook ? 'Đang chờ Facebook...' : 'Đang xác minh tài khoản...')
-          : !sdk && error ? 'Thử tải lại Facebook' : !sdk ? 'Đang tải Facebook...' : 'Tiếp tục với Facebook'}
-      </Button>
+    <div className="mt-2">
+      <div className="flex w-full justify-center">
+        <button
+          type="button"
+          aria-busy={busy}
+          disabled={disabled || busy || (!sdk && !error)}
+          onClick={!sdk && error ? () => { setError(''); setAttempt((value) => value + 1) } : login}
+          className="flex h-10 w-full min-w-[200px] max-w-[400px] items-center rounded-full border border-[#dadce0] bg-white px-3 font-['Roboto',Arial,sans-serif] text-[14px] font-medium tracking-[0.25px] text-[#3c4043] shadow-none transition-colors select-none enabled:hover:border-[#d2e3fc] enabled:hover:bg-[#f8faff] enabled:active:bg-[#edf2fa] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 40 40"
+            className="mr-2 h-[18px] w-[18px] shrink-0"
+          >
+            <path
+              fill="#1877F2"
+              d="M16.7 39.8C7.2 38.1 0 29.9 0 20 0 9 9 0 20 0s20 9 20 20c0 9.9-7.2 18.1-16.7 19.8l-1.1-.9h-4.4l-1.1.9z"
+            />
+            <path
+              fill="#FFFFFF"
+              d="m27.8 25.6.9-5.6h-5.3v-3.9c0-1.6.6-2.8 3-2.8H29V8.2c-1.4-.2-3-.4-4.4-.4-4.6 0-7.8 2.8-7.8 7.8V20h-5v5.6h5v14.1c1.1.2 2.2.3 3.3.3 1.1 0 2.2-.1 3.3-.3V25.6h4.4z"
+            />
+          </svg>
+          <span className="flex-1 truncate text-center">
+            {busy ? (waitingForFacebook ? 'Đang chờ Facebook...' : 'Đang xác minh tài khoản...')
+              : !sdk && error ? 'Thử tải lại Facebook' : !sdk ? 'Đang tải Facebook...' : 'Tiếp tục với Facebook'}
+          </span>
+        </button>
+      </div>
       {waitingForFacebook && (
         <div className="mt-2 text-sm text-ink-2" role="status">
           Hoàn tất đăng nhập trong cửa sổ Facebook. Nếu không thấy cửa sổ, hãy kiểm tra biểu tượng chặn popup trên thanh địa chỉ.

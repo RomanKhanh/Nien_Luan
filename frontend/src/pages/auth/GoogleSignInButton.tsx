@@ -44,7 +44,7 @@ export function GoogleSignInButton({
           theme="outline"
           size="large"
           shape="pill"
-          text="continue_with"
+          text="signin_with"
           width={width}
         />
       </GoogleOAuthProvider>
