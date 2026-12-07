@@ -123,7 +123,7 @@ public class MoMoGateway implements PaymentGateway {
         String amount = amountOf(order);
         String orderInfo = "Thanh toan don hang " + order.getOrderCode();
         String extraData = "";
-        String requestType = "captureWallet";
+        String requestType = "payWithMethod";
 
         String rawSignature = "accessKey=" + accessKey +
                 "&amount=" + amount +
